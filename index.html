@@ -12,7 +12,12 @@
     <div id="app-container">
         
         <div id="header">
-            <h1 class="title">Chess</h1>
+            <div class="header-top-row">
+                <h1 class="title">Chess</h1>
+                <button id="sound-toggle-header-btn" class="sound-toggle-btn" type="button" title="Activer / Couper le son" aria-label="Son">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                </button>
+            </div>
             <div id="menu-section">
                 <select id="variant-select">
                     <option value="classic">Standard</option>
@@ -32,34 +37,123 @@
                         <option value="black">Noirs</option>
                     </select>
                 </div>
-                <button id="create-game-btn">Créer une partie</button>
+                <div id="clock-select-wrapper">
+                    <label for="clock-select" class="menu-label">Pendule :</label>
+                    <select id="clock-select">
+                        <option value="0" selected>Sans pendule</option>
+                        <option value="180">3 min</option>
+                        <option value="300">5 min</option>
+                    </select>
+                </div>
+
+                <div id="variant-demo-box">
+                    <div id="variant-demo-visual" class="hidden">
+                        <div id="variant-demo-board"></div>
+                        <div class="variant-demo-footer">
+                            <p id="variant-demo-caption"></p>
+                            <div id="variant-demo-dots"></div>
+                        </div>
+                    </div>
+                    <p id="variant-desc-text">Échecs classiques avec roque, prise en passant et promotion.</p>
+                </div>
+
+                <button id="create-game-btn">Créer un salon</button>
             </div>
             <div id="game-info" class="hidden">
                 <p>Room: <span id="room-id-display"></span></p>
             </div>
         </div>
 
-        <div id="lobby-area" class="hidden" style="text-align: center; padding: 40px 10px;">
-            <h2>Salle d'attente</h2>
-            <p style="margin-top: 15px;">Partagez ce lien avec votre adversaire :</p>
-            <input type="text" id="lobby-share-link" readonly style="font-size: 1.1rem; padding: 15px; margin: 20px 0; text-align: center; width: 100%;">
-            <button id="lobby-copy-link-btn" style="padding: 15px; font-weight: bold;">📋 Copier le lien</button>
-            <p id="lobby-status" style="margin-top: 20px; color: #555;">⏳ En attente de l'adversaire...</p>
-            <button id="lobby-cancel-btn" class="danger-btn" style="margin-top: 30px;">Annuler</button>
+        <div id="lobby-area" class="hidden">
+            <div class="lobby-top-bar">
+                <img class="lobby-logo" src="icone_site.png" alt="Logo">
+                <h2>Salon de jeu</h2>
+                <button id="sound-toggle-lobby-btn" class="sound-toggle-btn" type="button" title="Activer / Couper le son" aria-label="Son">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                </button>
+            </div>
+            <div id="lobby-role-badge" class="lobby-role-badge">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4z"/><line x1="3" y1="21" x2="21" y2="21"/></svg>
+                <span>Vous êtes le Leader</span>
+            </div>
+
+            <div class="lobby-share-row">
+                <input type="text" id="lobby-share-link" readonly>
+                <button id="lobby-copy-link-btn" class="btn-with-icon" type="button">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="4" width="12" height="16" rx="2"/><path d="M16 4V2.5a.5.5 0 0 0-.5-.5h-7a.5.5 0 0 0-.5.5V4"/><path d="M8 8H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/></svg>
+                    <span>Copier</span>
+                </button>
+            </div>
+
+            <div id="lobby-leader-config" class="lobby-panel hidden">
+                <div class="lobby-field">
+                    <label for="lobby-variant-select" class="menu-label">Mode :</label>
+                    <select id="lobby-variant-select">
+                        <option value="classic">Standard</option>
+                        <option value="chess960">Chess 960</option>
+                        <option value="clubhouse">Club House (Crazyhouse)</option>
+                        <option value="fog">Fog of War</option>
+                        <option value="antichess">Qui perd gagne</option>
+                        <option value="hidden_queen">Dame Cachée</option>
+                        <option value="bataille">Bataille Chess</option>
+                        <option value="clash_chess">Clash Chess (Temps Réel)</option>
+                    </select>
+                </div>
+                <div class="lobby-field">
+                    <label for="lobby-color-select" class="menu-label">Votre camp :</label>
+                    <select id="lobby-color-select">
+                        <option value="random">Aléatoire</option>
+                        <option value="white">Blancs</option>
+                        <option value="black">Noirs</option>
+                    </select>
+                </div>
+                <div id="lobby-clock-select-wrapper" class="lobby-field">
+                    <label for="lobby-clock-select" class="menu-label">Pendule :</label>
+                    <select id="lobby-clock-select">
+                        <option value="0">Sans pendule</option>
+                        <option value="180">3 min</option>
+                        <option value="300">5 min</option>
+                    </select>
+                </div>
+                <button id="lobby-launch-btn" class="rematch-btn btn-with-icon" type="button">Lancer / Jouer</button>
+            </div>
+
+            <div id="lobby-guest-view" class="lobby-panel hidden">
+                <p class="lobby-guest-title">Paramètres choisis par le Leader :</p>
+                <div id="lobby-guest-summary"></div>
+                <button id="lobby-guest-ready-btn" class="rematch-btn hidden" type="button">Prêt !</button>
+            </div>
+
+            <p id="lobby-status" class="status-with-icon">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12"/><path d="M6 22h12"/><path d="M7 2c0 5 5 6 5 10s-5 5-5 10"/><path d="M17 2c0 5-5 6-5 10s5 5 5 10"/></svg>
+                <span>En attente de l'adversaire...</span>
+            </p>
+            <button id="lobby-cancel-btn" class="danger-btn" type="button">Quitter le salon</button>
         </div>
 
         <div id="game-area" class="hidden">
-            <h2 id="variant-title" style="text-align: center; margin-bottom: 5px; color: #555;"></h2>
-            <h3 id="status-message" style="text-align: center; margin-bottom: 10px;"></h3>
-            <h4 id="game-over-message" class="hidden" style="text-align: center; color: #d9534f; margin-bottom: 10px;"></h4>
+            <div id="game-top-bar">
+                <h2 id="variant-title"></h2>
+                <div id="board-top-logo-wrap">
+                    <img id="board-top-logo" src="icone_site.png" alt="Logo du site">
+                </div>
+                <button id="sound-toggle-btn" class="sound-toggle-btn" type="button" title="Activer / Couper le son" aria-label="Son">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                </button>
+            </div>
+            <h3 id="status-message"></h3>
+            <h4 id="game-over-message" class="hidden"></h4>
             
             <div id="bataille-setup-area" class="hidden">
                 <h4>Placez vos pièces (4 premières lignes)</h4>
                 <div id="bataille-bench" class="pocket"></div>
-                <button id="bataille-ready-btn" style="background-color: #5cb85c; margin-top:10px;">Prêt pour la Bataille !</button>
+                <button id="bataille-ready-btn" style="background-color: #5cb85c; margin-top:6px;">Prêt pour la Bataille !</button>
             </div>
 
-            <div id="opponent-pocket" class="pocket hidden"></div>
+            <div id="opponent-bar" class="player-bar">
+                <div id="opponent-pocket" class="pocket hidden"></div>
+                <div id="opponent-clock" class="chess-clock hidden">05:00</div>
+            </div>
 
             <div id="clash-hud" class="hidden">
                 <div class="clash-score-box clash-score-white">
@@ -77,8 +171,12 @@
             </div>
 
             <div id="board-container">
+                <div id="countdown-overlay" class="hidden">
+                    <span id="countdown-number">3</span>
+                </div>
+
                 <div id="hidden-queen-overlay" class="hidden">
-                    <p>Sélectionnez un pion pour être votre Dame Cachée !</p>
+                    <p>Sélectionnez un pion surligné pour être votre Dame Cachée !</p>
                 </div>
                 
                 <!-- Modal de promotion -->
@@ -86,10 +184,22 @@
                     <div>
                         <p style="margin-bottom: 10px; font-weight:bold;">Choisissez une pièce pour la promotion</p>
                         <div style="display:flex; justify-content:center; gap:10px;">
-                            <button class="promo-btn" data-piece="Q">♛</button>
-                            <button class="promo-btn" data-piece="R">♜</button>
-                            <button class="promo-btn" data-piece="B">♝</button>
-                            <button class="promo-btn" data-piece="N">♞</button>
+                            <button class="promo-btn" data-piece="Q">D</button>
+                            <button class="promo-btn" data-piece="R">T</button>
+                            <button class="promo-btn" data-piece="B">F</button>
+                            <button class="promo-btn" data-piece="N">C</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Modal choix couleur revanche (pour le perdant) -->
+                <div id="rematch-color-modal" class="hidden">
+                    <div class="rematch-color-card">
+                        <p class="rematch-color-title">Choisissez votre couleur pour la revanche</p>
+                        <div class="rematch-color-actions">
+                            <button class="rematch-color-btn" data-rematch-color="white" type="button">Blancs</button>
+                            <button class="rematch-color-btn" data-rematch-color="black" type="button">Noirs</button>
+                            <button class="rematch-color-btn" data-rematch-color="random" type="button">Aléatoire</button>
                         </div>
                     </div>
                 </div>
@@ -102,13 +212,79 @@
                 <canvas id="clash-fx-canvas" class="hidden"></canvas>
             </div>
 
+            <div id="player-bar" class="player-bar">
+                <div id="player-pocket" class="pocket hidden"></div>
+                <div id="player-clock" class="chess-clock hidden">05:00</div>
+            </div>
+
+            <div id="history-nav-bar" class="hidden">
+                <button id="hist-first-btn" class="hist-btn" type="button" title="Début">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="17 18 11 12 17 6"/></svg>
+                </button>
+                <button id="hist-prev-btn" class="hist-btn" type="button" title="Coup précédent">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                </button>
+                <span id="hist-counter">0 / 0</span>
+                <button id="hist-next-btn" class="hist-btn" type="button" title="Coup suivant">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
+                <button id="hist-last-btn" class="hist-btn" type="button" title="Fin">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="7 18 13 12 7 6"/><line x1="18" y1="5" x2="18" y2="19"/></svg>
+                </button>
+            </div>
+
+            <div id="fog-vision-controls" class="hidden">
+                <button class="fog-eye-btn" data-vision="white" type="button" title="Ce que les Blancs voyaient">
+                    <svg class="fog-eye-svg eye-icon-white" viewBox="0 0 48 32" aria-hidden="true">
+                        <rect x="1" y="1" width="46" height="30" rx="7" fill="#111827" stroke="#334155" stroke-width="1.5"/>
+                        <path d="M8,16 C14,7.5 34,7.5 40,16 C34,24.5 14,24.5 8,16 Z" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
+                        <circle cx="24" cy="16" r="5.5" fill="none" stroke="#ffffff" stroke-width="2"/>
+                        <circle cx="24" cy="16" r="2.3" fill="#ffffff"/>
+                        <circle cx="25.6" cy="14.4" r="0.9" fill="#111827"/>
+                    </svg>
+                    <span>Blancs</span>
+                </button>
+                <button class="fog-eye-btn" data-vision="black" type="button" title="Ce que les Noirs voyaient">
+                    <svg class="fog-eye-svg eye-icon-black" viewBox="0 0 48 32" aria-hidden="true">
+                        <rect x="1" y="1" width="46" height="30" rx="7" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+                        <path d="M8,16 C14,7.5 34,7.5 40,16 C34,24.5 14,24.5 8,16 Z" fill="none" stroke="#111827" stroke-width="2.2" stroke-linejoin="round"/>
+                        <circle cx="24" cy="16" r="5.5" fill="none" stroke="#111827" stroke-width="2"/>
+                        <circle cx="24" cy="16" r="2.3" fill="#111827"/>
+                        <circle cx="25.6" cy="14.4" r="0.9" fill="#ffffff"/>
+                    </svg>
+                    <span>Noirs</span>
+                </button>
+                <button class="fog-eye-btn active" data-vision="omniscient" type="button" title="Vision omnisciente (plateau complet)">
+                    <svg class="fog-eye-svg eye-icon-omni" viewBox="0 0 48 32" aria-hidden="true">
+                        <defs>
+                            <clipPath id="omni-left-half"><rect x="0" y="0" width="24" height="32"/></clipPath>
+                            <clipPath id="omni-right-half"><rect x="24" y="0" width="24" height="32"/></clipPath>
+                        </defs>
+                        <rect x="1" y="1" width="46" height="30" rx="7" fill="#94a3b8" stroke="#475569" stroke-width="1.5"/>
+                        <rect x="1" y="1" width="23" height="30" rx="7" fill="#111827" clip-path="url(#omni-left-half)"/>
+                        <g clip-path="url(#omni-left-half)">
+                            <path d="M8,16 C14,7.5 34,7.5 40,16 C34,24.5 14,24.5 8,16 Z" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
+                            <circle cx="24" cy="16" r="5.5" fill="none" stroke="#ffffff" stroke-width="2"/>
+                            <circle cx="24" cy="16" r="2.3" fill="#ffffff"/>
+                        </g>
+                        <g clip-path="url(#omni-right-half)">
+                            <path d="M8,16 C14,7.5 34,7.5 40,16 C34,24.5 14,24.5 8,16 Z" fill="none" stroke="#111827" stroke-width="2.2" stroke-linejoin="round"/>
+                            <circle cx="24" cy="16" r="5.5" fill="none" stroke="#111827" stroke-width="2"/>
+                            <circle cx="24" cy="16" r="2.3" fill="#111827"/>
+                            <circle cx="25.6" cy="14.4" r="0.9" fill="#ffffff"/>
+                        </g>
+                    </svg>
+                    <span>Omniscient</span>
+                </button>
+            </div>
+
             <div id="clash-promotion-bar" class="hidden">
-                <span class="clash-promo-title">PROMOTION GRATUITE (0⚡) :</span>
+                <span class="clash-promo-title">PROMOTION GRATUITE (0) :</span>
                 <div class="clash-promo-actions">
-                    <button class="clash-promo-btn" data-piece="q" title="Dame">♛</button>
-                    <button class="clash-promo-btn" data-piece="r" title="Tour">♜</button>
-                    <button class="clash-promo-btn" data-piece="b" title="Fou">♝</button>
-                    <button class="clash-promo-btn" data-piece="n" title="Cavalier">♞</button>
+                    <button class="clash-promo-btn" data-piece="q" title="Dame">D</button>
+                    <button class="clash-promo-btn" data-piece="r" title="Tour">T</button>
+                    <button class="clash-promo-btn" data-piece="b" title="Fou">F</button>
+                    <button class="clash-promo-btn" data-piece="n" title="Cavalier">C</button>
                 </div>
             </div>
 
@@ -126,47 +302,54 @@
 
                 <div id="clash-deck">
                     <div class="clash-deck-card" data-piece="p" data-key="a">
-                        <span class="clash-card-cost">1⚡</span>
+                        <span class="clash-card-cost">1</span>
                         <span class="clash-card-act">0.1s</span>
-                        <span class="clash-card-glyph">♙</span>
+                        <span class="clash-card-glyph"></span>
                         <span class="clash-card-name">Pion</span>
                         <span class="clash-card-key">A</span>
                     </div>
                     <div class="clash-deck-card" data-piece="n" data-key="z">
-                        <span class="clash-card-cost">3⚡</span>
+                        <span class="clash-card-cost">3</span>
                         <span class="clash-card-act">1.0s</span>
-                        <span class="clash-card-glyph">♘</span>
+                        <span class="clash-card-glyph"></span>
                         <span class="clash-card-name">Cavalier</span>
                         <span class="clash-card-key">Z</span>
                     </div>
                     <div class="clash-deck-card" data-piece="b" data-key="e">
-                        <span class="clash-card-cost">3⚡</span>
+                        <span class="clash-card-cost">3</span>
                         <span class="clash-card-act">1.0s</span>
-                        <span class="clash-card-glyph">♗</span>
+                        <span class="clash-card-glyph"></span>
                         <span class="clash-card-name">Fou</span>
                         <span class="clash-card-key">E</span>
                     </div>
                     <div class="clash-deck-card" data-piece="r" data-key="r">
-                        <span class="clash-card-cost">5⚡</span>
+                        <span class="clash-card-cost">5</span>
                         <span class="clash-card-act">1.5s</span>
-                        <span class="clash-card-glyph">♖</span>
+                        <span class="clash-card-glyph"></span>
                         <span class="clash-card-name">Tour</span>
                         <span class="clash-card-key">R</span>
                     </div>
                     <div class="clash-deck-card" data-piece="q" data-key="t">
-                        <span class="clash-card-cost">9⚡</span>
+                        <span class="clash-card-cost">9</span>
                         <span class="clash-card-act">2.0s</span>
-                        <span class="clash-card-glyph">♕</span>
+                        <span class="clash-card-glyph"></span>
                         <span class="clash-card-name">Dame</span>
                         <span class="clash-card-key">T</span>
                     </div>
                 </div>
             </div>
-
-            <div id="player-pocket" class="pocket hidden"></div>
             
-            <div id="controls" style="margin-top: 20px;">
-                <button id="resign-btn" class="danger-btn">Quitter la partie</button>
+            <div id="controls">
+                <button id="rematch-btn" class="rematch-btn btn-with-icon hidden" type="button">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Rejouer</span>
+                </button>
+                <button id="return-lobby-btn" class="lobby-return-btn btn-with-icon hidden" type="button">
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/></svg>
+                    <span>Retour au salon (Changer de mode)</span>
+                </button>
+                <button id="resign-btn" class="danger-btn" type="button">Forfait</button>
+                <span id="rematch-status" class="hidden"></span>
             </div>
         </div>
 

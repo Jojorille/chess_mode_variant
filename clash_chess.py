@@ -49,14 +49,14 @@ COOLDOWN_TIMES = {
 }
 
 SPEED_PER_SQUARE = {
-    'q': 0.3125,
-    'r': 0.3125,
-    'b': 0.4375,
-    'k': 0.625,
-    'p': 0.625,
+    'q': 0.3906,
+    'r': 0.3906,
+    'b': 0.5469,
+    'k': 0.78125,
+    'p': 0.78125,
 }
 
-KNIGHT_JUMP_DURATION = 1.3125
+KNIGHT_JUMP_DURATION = 1.6406
 
 # King has rank 0 so any enemy piece (even a Pawn) destroys it on impact;
 # King vs King causes mutual destruction (draw).

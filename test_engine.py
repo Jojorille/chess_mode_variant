@@ -595,5 +595,226 @@ class TestColorSelection(unittest.IsolatedAsyncioTestCase):
         rooms.pop(rid_r, None)
 
 
+class TestNewErgonomicFeatures(unittest.IsolatedAsyncioTestCase):
+    def test_explicit_castling_standard_and_chess960(self):
+        """Verify legal kingside/queenside castling moves are generated with rook_from/rook_to."""
+        room = GameRoom("castle_std", "classic")
+        # Clear f1, g1 for white kingside castling
+        room.board[7][5] = ''
+        room.board[7][6] = ''
+        room.update_legal_moves()
+        king_moves = room.legal_moves.get("7,4", [])
+        ks_castle = [m for m in king_moves if m.get("is_castling") == "kingside"]
+        self.assertEqual(len(ks_castle), 1)
+        self.assertEqual(ks_castle[0]["to"], [7, 6])
+        self.assertEqual(ks_castle[0]["rook_from"], [7, 7])
+        self.assertEqual(ks_castle[0]["rook_to"], [7, 5])
+
+        # Moving king revokes castling rights
+        room.update_castling_rights_for_move("white", 7, 4, 7, 5, "K")
+        self.assertIsNone(room.castling_rights["white"]["kingside"])
+        self.assertIsNone(room.castling_rights["white"]["queenside"])
+
+    def test_clock_timeout(self):
+        """Timed room deducts active player's clock and triggers timeout win at 0:00."""
+        import time
+        room = GameRoom("clock_test", "classic", clock_seconds=180)
+        room.players = {"white": object(), "black": object()}
+        room.last_turn_timestamp = time.monotonic() - 181.0
+        timed_out = room.sync_active_clock()
+        self.assertTrue(timed_out)
+        self.assertEqual(room.status, "game_over")
+        self.assertEqual(room.winner, "black")
+        self.assertEqual(room.win_reason, "timeout")
+        self.assertEqual(room.clocks["white"], 0.0)
+
+    def test_rematch_reset_and_fog_history(self):
+        """Verify rematch resets board/history/clocks and Fog history stores white/black visions."""
+        room = GameRoom("fog_hist", "fog", clock_seconds=300)
+        room.players = {"white": object(), "black": object()}
+        self.assertEqual(len(room.history), 1)
+        self.assertIsNotNone(room.history[0]["vision_white"])
+        self.assertIsNotNone(room.history[0]["vision_black"])
+
+        room.status = "game_over"
+        room.winner = "white"
+        room.rematch_requests.add("white")
+        room.rematch_requests.add("black")
+        room.reset_for_rematch()
+        self.assertEqual(room.status, "playing")
+        self.assertIsNone(room.winner)
+        self.assertEqual(len(room.rematch_requests), 0)
+        self.assertEqual(room.clocks["white"], 300.0)
+
+    async def test_leader_disconnect_promotes_guest(self):
+        """When the Leader disconnects from the lobby, the remaining Guest becomes Leader."""
+        import asyncio
+        from app import create_room, rooms, websocket_endpoint
+
+        class _InteractiveWS:
+            def __init__(self):
+                self.inbox = asyncio.Queue()
+                self.messages = []
+                self.accepted = False
+
+            async def accept(self):
+                self.accepted = True
+
+            async def send_text(self, text):
+                self.messages.append(json.loads(text))
+
+            async def receive_text(self):
+                item = await self.inbox.get()
+                if item is None:
+                    raise WebSocketDisconnect()
+                return json.dumps(item)
+
+        res = await create_room(variant="classic", color="white", lobby=True)
+        rid = res["room_id"]
+        room = rooms[rid]
+
+        leader_ws = _InteractiveWS()
+        guest_ws = _InteractiveWS()
+        t_leader = asyncio.create_task(websocket_endpoint(leader_ws, rid, "white"))
+        await asyncio.sleep(0.02)
+        t_guest = asyncio.create_task(websocket_endpoint(guest_ws, rid, "guest"))
+        await asyncio.sleep(0.02)
+
+        self.assertTrue(room.is_leader(leader_ws))
+        self.assertFalse(room.is_leader(guest_ws))
+        self.assertTrue(leader_ws.messages[-1]["is_leader"])
+        self.assertFalse(guest_ws.messages[-1]["is_leader"])
+
+        # Leader closes tab -> Guest automatically promoted to Leader
+        await leader_ws.inbox.put(None)
+        await t_leader
+        await asyncio.sleep(0.02)
+
+        self.assertTrue(room.is_leader(guest_ws))
+        self.assertTrue(guest_ws.messages[-1]["is_leader"])
+
+        await guest_ws.inbox.put(None)
+        await t_guest
+        room.cancel_tasks()
+        rooms.pop(rid, None)
+
+    async def test_full_persistent_lobby_forfeit_rematch_cycle(self):
+        """Full cycle: create link -> game 1 -> forfait -> lobby mode switch -> launch+ready -> loser chooses color rematch -> draw rematch."""
+        import asyncio
+        from app import create_room, rooms, websocket_endpoint
+
+        class _InteractiveWS:
+            def __init__(self):
+                self.inbox = asyncio.Queue()
+                self.messages = []
+
+            async def accept(self):
+                pass
+
+            async def send_text(self, text):
+                self.messages.append(json.loads(text))
+
+            async def receive_text(self):
+                item = await self.inbox.get()
+                if item is None:
+                    raise WebSocketDisconnect()
+                return json.dumps(item)
+
+        res = await create_room(variant="classic", color="white", clock=0, lobby=True)
+        rid = res["room_id"]
+        room = rooms[rid]
+
+        ws1 = _InteractiveWS()
+        ws2 = _InteractiveWS()
+        t1 = asyncio.create_task(websocket_endpoint(ws1, rid, "white"))
+        await asyncio.sleep(0.02)
+        t2 = asyncio.create_task(websocket_endpoint(ws2, rid, "guest"))
+        await asyncio.sleep(0.02)
+
+        self.assertTrue(room.in_lobby)
+        # Leader configures clock=180, variant=classic, leader_color=white
+        await ws1.inbox.put({"type": "lobby_config", "variant": "classic", "clock": 180, "leader_color": "white"})
+        await asyncio.sleep(0.02)
+        self.assertEqual(ws2.messages[-1]["lobby_config"], {"variant": "classic", "clock": 180, "leader_color": "white"})
+
+        # Leader launches -> Guest becomes Ready -> countdown begins & game 1 starts
+        await ws1.inbox.put({"type": "lobby_launch"})
+        await asyncio.sleep(0.02)
+        self.assertTrue(ws2.messages[-1]["leader_launched"])
+
+        await ws2.inbox.put({"type": "lobby_guest_ready"})
+        await asyncio.sleep(0.02)
+        self.assertFalse(room.in_lobby)
+        self.assertTrue(room.countdown_started)
+
+        # Finish countdown cleanly for test speed
+        room.cancel_tasks()
+        room.countdown_until = None
+        room.countdown_seconds = 0
+
+        # Game 1: White sends Forfait (resign) -> Black wins, both remain connected
+        await ws1.inbox.put({"type": "resign"})
+        await asyncio.sleep(0.02)
+        self.assertEqual(room.status, "game_over")
+        self.assertEqual(room.winner, "black")
+        self.assertEqual(room.win_reason, "resign")
+        self.assertEqual(len(room.players), 2)
+
+        # Leader clicks Retour au salon and switches mode to Fog of War
+        await ws1.inbox.put({"type": "return_to_lobby"})
+        await asyncio.sleep(0.02)
+        self.assertTrue(room.in_lobby)
+        self.assertTrue(ws2.messages[-1]["in_lobby"])
+
+        await ws1.inbox.put({"type": "lobby_config", "variant": "fog", "clock": 0, "leader_color": "white"})
+        await ws1.inbox.put({"type": "lobby_launch"})
+        await asyncio.sleep(0.02)
+        await ws2.inbox.put({"type": "lobby_guest_ready"})
+        await asyncio.sleep(0.02)
+        self.assertEqual(room.variant, "fog")
+        self.assertFalse(room.in_lobby)
+        room.cancel_tasks()
+        room.countdown_until = None
+        room.countdown_seconds = 0
+
+        # Game 2 ends by White forfait -> White is the loser
+        await ws1.inbox.put({"type": "resign"})
+        await asyncio.sleep(0.02)
+        self.assertEqual(room.status, "game_over")
+        self.assertEqual(room.winner, "black")
+
+        # Both click Rejouer -> loser (white) gets rematch_chooser
+        await ws1.inbox.put({"type": "request_rematch"})
+        await ws2.inbox.put({"type": "request_rematch"})
+        await asyncio.sleep(0.02)
+        self.assertEqual(room.rematch_chooser, "white")
+        self.assertEqual(ws1.messages[-1]["rematch_chooser"], "white")
+
+        # Loser (ws1) chooses 'black' for Game 3 -> ws1 is now 'black', ws2 is 'white'
+        await ws1.inbox.put({"type": "rematch_choose_color", "color": "black"})
+        await asyncio.sleep(0.02)
+        self.assertIs(room.players["black"], ws1)
+        self.assertIs(room.players["white"], ws2)
+        self.assertEqual(room.status, "playing")
+        room.cancel_tasks()
+        room.countdown_until = None
+        room.countdown_seconds = 0
+
+        # Draw rematch starts immediately without rematch_chooser
+        room.status = "game_over"
+        room.winner = "draw"
+        await ws1.inbox.put({"type": "request_rematch"})
+        await ws2.inbox.put({"type": "request_rematch"})
+        await asyncio.sleep(0.02)
+        self.assertIsNone(room.rematch_chooser)
+        self.assertEqual(room.status, "playing")
+
+        await ws1.inbox.put(None)
+        await ws2.inbox.put(None)
+        await asyncio.gather(t1, t2)
+        room.cancel_tasks()
+        rooms.pop(rid, None)
+
+
 if __name__ == '__main__':
     unittest.main()

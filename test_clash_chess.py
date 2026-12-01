@@ -173,10 +173,10 @@ class TestClashChessSpawnAndMovement(unittest.TestCase):
 
         # Check exact linear interpolation at 25%, 50%, 75%, 100%.
         for step in (1, 2, 3):
-            engine.tick(0.3125)
+            engine.tick(0.3906)
             self.assertAlmostEqual(rook.y, 6.0 - step, places=5)
             self.assertAlmostEqual(rook.x, 0.0, places=5)
-        engine.tick(0.3125)
+        engine.tick(0.3906)
         self.assertEqual((rook.row, rook.col), (2, 0))
         self.assertEqual(rook.state, 'COOLDOWN')
         self.assertAlmostEqual(rook.state_duration, COOLDOWN_TIMES['r'], places=6)
@@ -185,22 +185,22 @@ class TestClashChessSpawnAndMovement(unittest.TestCase):
         engine.tick(COOLDOWN_TIMES['r'])
         self.assertEqual(rook.state, 'ACTIVE')
 
-        # Bishop 4 squares diagonal at 0.4375s/sq = 1.75s total.
+        # Bishop 4 squares diagonal at 0.5469s/sq = 2.1876s total.
         engine.energy['white'] = 20.0
         bishop = engine.spawn_piece('white', 'b', 7, 0)
         engine.tick(ACTIVATION_TIMES['b'])
         self.assertTrue(engine.move_piece('white', bishop.id, 3, 4))
-        engine.tick(0.875)  # 50%
+        engine.tick(1.0938)  # 50%
         self.assertAlmostEqual(bishop.x, 2.0, places=5)
         self.assertAlmostEqual(bishop.y, 5.0, places=5)
-        engine.tick(0.875)
+        engine.tick(1.0938)
         self.assertEqual((bishop.row, bishop.col), (3, 4))
         self.assertEqual(bishop.state, 'COOLDOWN')
         self.assertAlmostEqual(bishop.state_duration, COOLDOWN_TIMES['b'], places=6)
 
         # Verify speed & cost tables match rebalanced specification (-20% speed).
-        self.assertEqual(SPEED_PER_SQUARE, {'q': 0.3125, 'r': 0.3125, 'b': 0.4375, 'k': 0.625, 'p': 0.625})
-        self.assertEqual(KNIGHT_JUMP_DURATION, 1.3125)
+        self.assertEqual(SPEED_PER_SQUARE, {'q': 0.3906, 'r': 0.3906, 'b': 0.5469, 'k': 0.78125, 'p': 0.78125})
+        self.assertEqual(KNIGHT_JUMP_DURATION, 1.6406)
         self.assertEqual(MOVE_COSTS, {'p': 1, 'k': 1, 'n': 1, 'b': 1, 'r': 2, 'q': 2})
         self.assertEqual(COOLDOWN_TIMES, {'p': 0.5, 'k': 1.0, 'n': 1.0, 'b': 1.0, 'r': 1.5, 'q': 1.5})
 
@@ -242,16 +242,16 @@ class TestClashChessSpawnAndMovement(unittest.TestCase):
         # Simultaneous moves on independent files still work: pawn (6,2)->(4,2) & rook (7,0)->(2,0).
         self.assertTrue(engine.move_piece('white', wp.id, 4, 2))
         self.assertTrue(engine.move_piece('white', wr_free.id, 2, 0))
-        engine.tick(1.65)  # Rook arrives in 1.5625s, pawn arrives in 1.25s.
+        engine.tick(2.0)  # Rook arrives in 1.953s, pawn arrives in 1.5625s.
         self.assertEqual((wp.row, wp.col), (4, 2))
         self.assertEqual((wr_free.row, wr_free.col), (2, 0))
 
         # Wait cooldowns; black rook is at (3,1) diagonally ahead of white pawn at (4,2).
         engine.tick(2.0)
         self.assertTrue(engine.move_piece('white', wp.id, 3, 1))
-        # Target dodges sideways immediately (0.3125s to clear (3,1) -> (3,0))!
+        # Target dodges sideways immediately (0.3906s to clear (3,1) -> (3,0))!
         self.assertTrue(engine.move_piece('black', br.id, 3, 0))
-        engine.tick(0.65)
+        engine.tick(1.15)
         # White pawn STILL finishes its diagonal move onto (3,1) even after target dodged.
         self.assertEqual((wp.row, wp.col), (3, 1))
         self.assertIn(wp.id, {p.id for p in engine.pieces})
@@ -265,9 +265,9 @@ class TestClashChessSpawnAndMovement(unittest.TestCase):
         wp.state = 'ACTIVE'
         engine.energy['white'] = 1.0  # Just enough to pay the 1-energy move.
         self.assertTrue(engine.move_piece('white', wp.id, 0, 1))
-        engine.tick(0.625)
+        engine.tick(0.78125)
         self.assertEqual(wp.state, 'PROMOTING')
-        self.assertAlmostEqual(engine.energy['white'], 0.3125, places=6)  # 0.625s * 0.5 = 0.3125 regenerated
+        self.assertAlmostEqual(engine.energy['white'], 0.390625, places=6)  # 0.78125s * 0.5 = 0.390625 regenerated
 
         # Promote at 0 energy cost and immediately ACTIVE.
         engine.energy['white'] = 0.0
@@ -538,8 +538,8 @@ class TestClashChessCollisions(unittest.TestCase):
         self.assertTrue(engine.move_piece('white', wn.id, 3, 2))
         self.assertTrue(engine.move_piece('black', bq_moving.id, 4, 6))
 
-        # Step through entire flight before 1.3125s: Knight is completely invincible and neither piece stops!
-        for _ in range(36):  # 1.20s
+        # Step through flight before 1.6406s: Knight is completely invincible and neither piece stops!
+        for _ in range(42):  # 1.40s
             engine.tick(1.0 / 30.0)
         alive_mid = {p.id for p in engine.pieces}
         self.assertIn(wn.id, alive_mid)
@@ -547,8 +547,8 @@ class TestClashChessCollisions(unittest.TestCase):
         self.assertTrue(wn.is_airborne)
         self.assertEqual(wn.state, 'MOVING')
 
-        # Finish flight: Knight lands cleanly on (3, 2) and Queen finishes at (4, 6).
-        for _ in range(30):
+        # Finish flight: Knight lands cleanly on (3, 2) and Queen finishes at (4, 6) (6 * 0.3906 = 2.3436s).
+        for _ in range(36):  # +1.20s -> 2.60s total
             engine.tick(1.0 / 30.0)
         self.assertFalse(wn.is_airborne)
         self.assertEqual((wn.row, wn.col), (3, 2))
@@ -579,9 +579,9 @@ class TestClashChessCollisions(unittest.TestCase):
         bq = e3.spawn_piece('black', 'q', 3, 6)
         e3.tick(2.5)
         self.assertTrue(e3.move_piece('white', k_unit.id, 3, 2))
-        # Queen moves (3,6) -> (3,0): reaches col 2 (4 squares) at t = 4 * 0.3125 = 1.25s, still within 0.45 at 1.3125s!
+        # Queen moves (3,6) -> (3,0): reaches col 2 (4 squares) at t = 4 * 0.3906 = 1.5624s, still within 0.45 at 1.6406s!
         self.assertTrue(e3.move_piece('black', bq.id, 3, 0))
-        for _ in range(45):  # 1.50s
+        for _ in range(54):  # 1.80s
             e3.tick(1.0 / 30.0)
         ids3 = {p.id for p in e3.pieces}
         self.assertNotIn(k_unit.id, ids3)
@@ -619,10 +619,10 @@ class TestClashChessWinAndTimeout(unittest.TestCase):
         # Put Queens on c-file/a-file so they don't collide with each other!
         wq.row, wq.col, wq.x, wq.y = 4, 4, 4.0, 4.0
         bq.row, bq.col, bq.x, bq.y = 3, 0, 0.0, 3.0
-        # White Queen (4,4)->(0,4) [4 squares = 1.25s], Black Queen (3,0)->(7,4) [4 squares diagonal = 1.25s].
+        # White Queen (4,4)->(0,4) [4 squares = 1.5624s], Black Queen (3,0)->(7,4) [4 squares diagonal = 1.5624s].
         self.assertTrue(e2.move_piece('white', wq.id, 0, 4))
         self.assertTrue(e2.move_piece('black', bq.id, 7, 4))
-        e2.tick(1.25)
+        e2.tick(1.5625)
         self.assertEqual(e2.status, 'game_over')
         self.assertEqual(e2.winner, 'draw')
         self.assertEqual(e2.win_reason, 'double_king_capture')
@@ -728,19 +728,32 @@ class TestClashChessServerIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws_white.sent_messages[-1]['winner'], 'white')
 
     async def test_websocket_endpoint_auto_start_and_actions(self):
-        """Joining both players starts the match and processes clash_spawn & resign."""
+        """Joining both players triggers the 3-2-1 countdown, then starts match and processes clash_spawn & resign."""
         room_id = "test_clash_ws"
         room = GameRoom(room_id, 'clash_chess')
         rooms[room_id] = room
 
         ws_white = FakeWebSocket()
         room.players['white'] = ws_white
-        ws_black = FakeWebSocket(incoming=[
+        ws_black = FakeWebSocket(incoming=[])
+
+        await websocket_endpoint(ws_black, room_id, 'black')
+        self.assertTrue(room.countdown_started)
+        self.assertGreater(room.countdown_seconds, 0)
+        if room.countdown_task and not room.countdown_task.done():
+            room.countdown_task.cancel()
+            await asyncio.gather(room.countdown_task, return_exceptions=True)
+        room.countdown_until = None
+        room.countdown_seconds = 0
+        room.clash_engine.start()
+        room.status = room.clash_engine.status
+
+        # Now process clash_spawn and resign once countdown is over
+        ws_black2 = FakeWebSocket(incoming=[
             {'type': 'clash_spawn', 'piece': 'p', 'row': 1, 'col': 0},
             {'type': 'resign'},
         ])
-
-        await websocket_endpoint(ws_black, room_id, 'black')
+        await websocket_endpoint(ws_black2, room_id, 'black')
         if room.clash_task and not room.clash_task.done():
             room.clash_task.cancel()
             await asyncio.gather(room.clash_task, return_exceptions=True)

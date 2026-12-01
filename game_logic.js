@@ -95,18 +95,373 @@ let seenClashEventIds = new Set();
 let clashParticles = [];
 let clashShockwaves = [];
 
+// Audio, Clocks, History, Rematch & Lobby Demo state
+let historyIndex = null;
+let fogVisionMode = 'omniscient';
+let lastAudioMoveSignature = null;
+let lastAudioStatus = null;
+let clockSnapshot = null;
+let clockSnapshotTime = 0;
+let clockTickIntervalId = null;
+let demoLoopIntervalId = null;
+let demoCurrentStep = 0;
+
+const UI_ICONS = {
+    home: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/></svg>`,
+    refresh: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
+    clipboard: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="4" width="12" height="16" rx="2"/><path d="M16 4V2.5a.5.5 0 0 0-.5-.5h-7a.5.5 0 0 0-.5.5V4"/><path d="M8 8H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/></svg>`,
+    crown: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4z"/><line x1="3" y1="21" x2="21" y2="21"/></svg>`,
+    hourglass: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12"/><path d="M6 22h12"/><path d="M7 2c0 5 5 6 5 10s-5 5-5 10"/><path d="M17 2c0 5-5 6-5 10s5 5 5 10"/></svg>`,
+    soundOn: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
+    soundOff: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`
+};
+
+const SoundEngine = {
+    ctx: null,
+    muted: localStorage.getItem('chess_sound_muted') === '1',
+    activeLaserVoices: 0,
+
+    ensureContext() {
+        if (this.muted) return null;
+        if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+        }
+        return this.ctx;
+    },
+
+    toggleMute() {
+        this.muted = !this.muted;
+        localStorage.setItem('chess_sound_muted', this.muted ? '1' : '0');
+        this.syncButtons();
+    },
+
+    syncButtons() {
+        const iconMarkup = this.muted ? UI_ICONS.soundOff : UI_ICONS.soundOn;
+        ['sound-toggle-header-btn', 'sound-toggle-lobby-btn', 'sound-toggle-btn'].forEach(id => {
+            const btn = document.getElementById(id);
+            if (btn) btn.innerHTML = iconMarkup;
+        });
+    },
+
+    // --- Classic Wooden Chess.com-style sounds ---
+    _playWoodThock(freqStart, freqEnd, dur, gainVal) {
+        const ctx = this.ensureContext();
+        if (!ctx) return;
+        const t = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freqStart, t);
+        osc.frequency.exponentialRampToValueAtTime(freqEnd, t + dur);
+        gain.gain.setValueAtTime(gainVal, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + dur + 0.01);
+    },
+
+    playClassicMove() {
+        this._playWoodThock(175, 82, 0.065, 0.28);
+    },
+
+    playClassicCapture() {
+        this._playWoodThock(260, 72, 0.09, 0.36);
+    },
+
+    playClassicCastle() {
+        this._playWoodThock(175, 82, 0.06, 0.26);
+        setTimeout(() => this._playWoodThock(195, 88, 0.06, 0.26), 95);
+    },
+
+    playClassicCheck() {
+        const ctx = this.ensureContext();
+        if (!ctx) return;
+        this._playWoodThock(210, 85, 0.07, 0.25);
+        const t = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, t);
+        osc.frequency.exponentialRampToValueAtTime(680, t + 0.09);
+        gain.gain.setValueAtTime(0.14, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.15);
+    },
+
+    playClassicPromote() {
+        const ctx = this.ensureContext();
+        if (!ctx) return;
+        const notes = [440, 554.37, 659.25];
+        notes.forEach((freq, idx) => {
+            const t = ctx.currentTime + idx * 0.055;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, t);
+            gain.gain.setValueAtTime(0.16, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(t);
+            osc.stop(t + 0.15);
+        });
+    },
+
+    // --- Clash Chess Galactic 8-bit Retro sounds ---
+    playClashMove() {
+        const ctx = this.ensureContext();
+        if (!ctx) return;
+        const t = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(210, t);
+        osc.frequency.exponentialRampToValueAtTime(420, t + 0.07);
+        osc.frequency.exponentialRampToValueAtTime(160, t + 0.15);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(950, t);
+        gain.gain.setValueAtTime(0.11, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.16);
+    },
+
+    playClashCapture() {
+        const ctx = this.ensureContext();
+        if (!ctx || this.activeLaserVoices >= 2) return;
+        this.activeLaserVoices += 1;
+        const t = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(920, t);
+        osc.frequency.exponentialRampToValueAtTime(170, t + 0.11);
+        gain.gain.setValueAtTime(0.12, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.onended = () => {
+            this.activeLaserVoices = Math.max(0, this.activeLaserVoices - 1);
+        };
+        osc.start(t);
+        osc.stop(t + 0.125);
+    },
+
+    playClashPromote() {
+        const ctx = this.ensureContext();
+        if (!ctx) return;
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        notes.forEach((freq, idx) => {
+            const t = ctx.currentTime + idx * 0.055;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(freq, t);
+            gain.gain.setValueAtTime(0.1, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(t);
+            osc.stop(t + 0.09);
+        });
+    }
+};
+
+const VARIANT_DESCRIPTIONS = {
+    classic: "Échecs classiques avec roque, prise en passant et promotion.",
+    chess960: "Position initiale aléatoire (960 possibilités), roque inclus.",
+    fog: "Brouillard de guerre : vous ne voyez que vos cases et destinations légales.",
+    antichess: "Qui perd gagne : captures obligatoires, le premier sans pièce gagne."
+};
+
+const VARIANT_DEMOS = {
+    hidden_queen: [
+        {
+            caption: "1/3 — Choisissez secrètement un pion pour cacher votre Dame.",
+            board: [['k','','','r'],['','','',''],['','','',''],['P','P','','K']],
+            highlights: [[3, 0], [3, 1]],
+            badge: [3, 1, 'crown']
+        },
+        {
+            caption: "2/3 — Le pion caché avance d'une case tout droit sans se révéler.",
+            board: [['k','','','r'],['','','',''],['','P','',''],['P','','','K']],
+            highlights: [[2, 1]],
+            badge: [2, 1, 'crown']
+        },
+        {
+            caption: "3/3 — Coup de Dame ! La Dame Cachée traverse la diagonale et capture la Tour.",
+            board: [['k','','','Q'],['','','',''],['','','',''],['P','','','K']],
+            highlights: [[2, 1], [0, 3]]
+        }
+    ],
+    clubhouse: [
+        {
+            caption: "1/3 — Le Fou blanc vise la Tour noire en ligne diagonale.",
+            board: [['k','','',''],['','','r',''],['','','',''],['B','','','K']],
+            highlights: [[3, 0], [1, 2]]
+        },
+        {
+            caption: "2/3 — Capture : le Fou prend la Tour, qui rejoint votre réserve.",
+            board: [['k','','',''],['','','B',''],['','','',''],['','','','K']],
+            highlights: [[1, 2]]
+        },
+        {
+            caption: "3/3 — Parachutage : replacez directement la Tour capturée sur le plateau !",
+            board: [['k','','R',''],['','','B',''],['','','',''],['','','','K']],
+            highlights: [[0, 2]]
+        }
+    ],
+    clash_chess: [
+        {
+            caption: "1/3 — Temps réel ! Tour et Fou sont prêts dans votre moitié de terrain.",
+            board: [['','','k',''],['','','','p'],['','','',''],['R','B','','K']],
+            highlights: [[3, 0], [3, 1]]
+        },
+        {
+            caption: "2/3 — Déplacement simultané : la Tour file en ligne droite, le Fou en diagonale !",
+            board: [['R','','k',''],['','','','B'],['','','',''],['','','','K']],
+            highlights: [[0, 0], [1, 3]]
+        },
+        {
+            caption: "3/3 — La Tour glisse sur la ligne et percute le Roi adverse !",
+            board: [['','','R',''],['','','','B'],['','','',''],['','','','K']],
+            highlights: [[0, 0], [0, 2]]
+        }
+    ],
+    bataille: [
+        {
+            caption: "1/4 — Phase secrète : la moitié adverse est masquée pendant le placement.",
+            board: [['','','',''],['','','',''],['','','',''],['','','','']],
+            fogRows: [0, 1],
+            highlights: [[2, 0], [2, 2], [3, 1]]
+        },
+        {
+            caption: "2/4 — Placez librement vos pièces sur votre moitié de terrain.",
+            board: [['','','',''],['','','',''],['R','','B',''],['','K','','']],
+            fogRows: [0, 1],
+            highlights: [[2, 0], [2, 2], [3, 1]]
+        },
+        {
+            caption: "3/4 — Les deux armées sont prêtes et se révèlent simultanément.",
+            board: [['','k','','r'],['','b','',''],['R','','B',''],['','K','','']],
+            highlights: [[2, 0]]
+        },
+        {
+            caption: "4/4 — Début du match : la Tour blanche avance tout droit sur sa colonne !",
+            board: [['R','k','','r'],['','b','',''],['','','B',''],['','K','','']],
+            highlights: [[2, 0], [0, 0]]
+        }
+    ]
+};
+
+function renderDemoStep(variant) {
+    const steps = VARIANT_DEMOS[variant];
+    if (!steps || !steps.length) return;
+    const step = steps[demoCurrentStep % steps.length];
+    const boardEl = document.getElementById('variant-demo-board');
+    const capEl = document.getElementById('variant-demo-caption');
+    const dotsEl = document.getElementById('variant-demo-dots');
+    if (!boardEl || !capEl || !dotsEl) return;
+
+    boardEl.innerHTML = '';
+    for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+            const cell = document.createElement('div');
+            cell.className = 'demo-cell ' + ((r + c) % 2 === 1 ? 'demo-dark' : 'demo-light');
+            if (step.fogRows && step.fogRows.includes(r)) {
+                cell.classList.add('demo-fog');
+            }
+            if (step.highlights && step.highlights.some(([hr, hc]) => hr === r && hc === c)) {
+                cell.classList.add('demo-highlight');
+            }
+            const piece = step.board[r][c];
+            if (piece) {
+                cell.innerHTML = getPieceSvgMarkup(piece);
+            }
+            if (step.badge && step.badge[0] === r && step.badge[1] === c) {
+                const b = document.createElement('span');
+                b.className = 'demo-crown-badge';
+                b.innerHTML = step.badge[2] === 'crown' ? UI_ICONS.crown : step.badge[2];
+                cell.appendChild(b);
+            }
+            boardEl.appendChild(cell);
+        }
+    }
+    capEl.innerText = step.caption;
+    dotsEl.innerHTML = '';
+    steps.forEach((_, idx) => {
+        const dot = document.createElement('span');
+        dot.className = 'demo-dot' + (idx === (demoCurrentStep % steps.length) ? ' active' : '');
+        dotsEl.appendChild(dot);
+    });
+}
+
+function updateLobbyDemo(variant) {
+    if (demoLoopIntervalId) {
+        clearInterval(demoLoopIntervalId);
+        demoLoopIntervalId = null;
+    }
+    const visualEl = document.getElementById('variant-demo-visual');
+    const descEl = document.getElementById('variant-desc-text');
+    const clockWrapper = document.getElementById('clock-select-wrapper');
+    if (clockWrapper) {
+        clockWrapper.classList.toggle('hidden', variant === 'clash_chess');
+    }
+    if (!visualEl || !descEl) return;
+
+    if (VARIANT_DEMOS[variant]) {
+        demoCurrentStep = 0;
+        visualEl.classList.remove('hidden');
+        descEl.classList.add('hidden');
+        renderDemoStep(variant);
+        demoLoopIntervalId = setInterval(() => {
+            demoCurrentStep += 1;
+            renderDemoStep(variant);
+        }, 1700);
+    } else {
+        visualEl.classList.add('hidden');
+        descEl.classList.remove('hidden');
+        descEl.innerText = VARIANT_DESCRIPTIONS[variant] || '';
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     initUI();
     if (game_room && player_color) joinGame(game_room, player_color);
 });
 
 function initUI() {
+    SoundEngine.syncButtons();
+    const variantSelect = document.getElementById('variant-select');
+    if (variantSelect) {
+        updateLobbyDemo(variantSelect.value);
+        variantSelect.addEventListener('change', (e) => updateLobbyDemo(e.target.value));
+    }
+
+    ['sound-toggle-header-btn', 'sound-toggle-lobby-btn', 'sound-toggle-btn'].forEach(id => {
+        const btn = document.getElementById(id);
+        if (btn) btn.addEventListener('click', () => SoundEngine.toggleMute());
+    });
+
     document.getElementById('create-game-btn').addEventListener('click', async () => {
         const variant = document.getElementById('variant-select').value;
         const chosenColor = document.getElementById('color-select').value;
+        const clockVal = variant === 'clash_chess' ? '0' : (document.getElementById('clock-select')?.value || '0');
         try {
             const response = await fetch(
-                `${API_URL}/create_room?variant=${encodeURIComponent(variant)}&color=${encodeURIComponent(chosenColor)}`,
+                `${API_URL}/create_room?variant=${encodeURIComponent(variant)}&color=${encodeURIComponent(chosenColor)}&clock=${encodeURIComponent(clockVal)}&lobby=true`,
                 { method: 'POST' }
             );
             const data = await response.json();
@@ -122,9 +477,115 @@ function initUI() {
         document.execCommand('copy');
         alert("Lien copié !");
     });
+
+    // Leader live configuration controls inside persistent lobby
+    const sendLobbyConfig = () => {
+        const variantEl = document.getElementById('lobby-variant-select');
+        const colorEl = document.getElementById('lobby-color-select');
+        const clockEl = document.getElementById('lobby-clock-select');
+        const clockWrap = document.getElementById('lobby-clock-select-wrapper');
+        if (!variantEl || !colorEl || !clockEl) return;
+        const variant = variantEl.value;
+        if (clockWrap) clockWrap.classList.toggle('hidden', variant === 'clash_chess');
+        const clockVal = variant === 'clash_chess' ? 0 : parseInt(clockEl.value || '0', 10);
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+                type: 'lobby_config',
+                variant,
+                leader_color: colorEl.value,
+                clock: clockVal
+            }));
+        }
+    };
+    ['lobby-variant-select', 'lobby-color-select', 'lobby-clock-select'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('change', sendLobbyConfig);
+    });
+
+    document.getElementById('lobby-launch-btn').addEventListener('click', () => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'lobby_launch' }));
+        }
+    });
+
+    document.getElementById('lobby-guest-ready-btn').addEventListener('click', () => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'lobby_guest_ready' }));
+        }
+    });
     
-    document.getElementById('lobby-cancel-btn').addEventListener('click', abandonGame);
-    document.getElementById('resign-btn').addEventListener('click', abandonGame);
+    document.getElementById('lobby-cancel-btn').addEventListener('click', leaveSession);
+    document.getElementById('resign-btn').addEventListener('click', () => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'resign' }));
+        }
+    });
+
+    document.getElementById('return-lobby-btn').addEventListener('click', () => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'return_to_lobby' }));
+        }
+    });
+
+    document.querySelectorAll('.rematch-color-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const chosenColor = e.currentTarget.dataset.rematchColor;
+            if (ws && ws.readyState === WebSocket.OPEN && chosenColor) {
+                ws.send(JSON.stringify({ type: 'rematch_choose_color', color: chosenColor }));
+            }
+        });
+    });
+
+    document.getElementById('rematch-btn').addEventListener('click', () => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'request_rematch' }));
+        }
+    });
+
+    // History navigation buttons & keyboard arrows
+    const stepHistory = (delta) => {
+        if (!current_state || current_state.status !== 'game_over' || !Array.isArray(current_state.history) || !current_state.history.length) return;
+        const maxIdx = current_state.history.length - 1;
+        const cur = historyIndex === null ? maxIdx : historyIndex;
+        historyIndex = Math.max(0, Math.min(maxIdx, cur + delta));
+        renderBoard();
+    };
+    document.getElementById('hist-first-btn').addEventListener('click', () => {
+        if (!current_state || !current_state.history || !current_state.history.length) return;
+        historyIndex = 0;
+        renderBoard();
+    });
+    document.getElementById('hist-prev-btn').addEventListener('click', () => stepHistory(-1));
+    document.getElementById('hist-next-btn').addEventListener('click', () => stepHistory(1));
+    document.getElementById('hist-last-btn').addEventListener('click', () => {
+        if (!current_state || !current_state.history || !current_state.history.length) return;
+        historyIndex = current_state.history.length - 1;
+        renderBoard();
+    });
+
+    window.addEventListener('keydown', (e) => {
+        if (!current_state || current_state.status !== 'game_over' || !Array.isArray(current_state.history)) return;
+        const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            stepHistory(-1);
+        } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            stepHistory(1);
+        }
+    });
+
+    // 3 Fog of War post-game vision eye buttons
+    document.querySelectorAll('.fog-eye-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            fogVisionMode = e.currentTarget.dataset.vision || 'omniscient';
+            document.querySelectorAll('.fog-eye-btn').forEach(b => {
+                b.classList.toggle('active', b.dataset.vision === fogVisionMode);
+            });
+            renderBoard();
+        });
+    });
     
     document.getElementById('bataille-ready-btn').addEventListener('click', () => {
         if (current_state && current_state.bataille_bench.length === 0) {
@@ -141,6 +602,7 @@ function initUI() {
             const piece = e.currentTarget.dataset.piece;
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: 'promote', piece: piece }));
+                SoundEngine.playClassicPromote();
             }
         });
     });
@@ -148,10 +610,10 @@ function initUI() {
     initClashUI();
 }
 
-function abandonGame() {
+function leaveSession() {
     if (ws && ws.readyState === WebSocket.OPEN) {
         try {
-            ws.send(JSON.stringify({ type: 'resign' }));
+            ws.close();
         } catch (e) {}
     }
     sessionStorage.removeItem('chess_room_id');
@@ -161,11 +623,208 @@ function abandonGame() {
     window.location.href = window.location.pathname;
 }
 
+function renderLobby(state) {
+    if (clashModeActive) {
+        exitClashMode();
+    }
+    historyIndex = null;
+    selected_pos = null;
+    clockSnapshot = null;
+    lastAudioMoveSignature = null;
+
+    document.getElementById('lobby-area').classList.remove('hidden');
+    document.getElementById('game-area').classList.add('hidden');
+    document.getElementById('countdown-overlay').classList.add('hidden');
+    document.getElementById('rematch-color-modal').classList.add('hidden');
+    document.getElementById('history-nav-bar').classList.add('hidden');
+    document.getElementById('fog-vision-controls').classList.add('hidden');
+
+    const roleBadge = document.getElementById('lobby-role-badge');
+    const leaderConfigEl = document.getElementById('lobby-leader-config');
+    const guestViewEl = document.getElementById('lobby-guest-view');
+    const launchBtn = document.getElementById('lobby-launch-btn');
+    const guestReadyBtn = document.getElementById('lobby-guest-ready-btn');
+    const lobbyStatusEl = document.getElementById('lobby-status');
+
+    const cfg = state.lobby_config || { variant: state.variant || 'classic', clock: 0, leader_color: 'random' };
+    const isLeader = Boolean(state.is_leader);
+    const hasTwoPlayers = (state.players_count || 0) >= 2;
+
+    if (isLeader) {
+        roleBadge.innerHTML = `${UI_ICONS.crown}<span>Vous êtes le Leader</span>`;
+        roleBadge.classList.remove('is-guest');
+        leaderConfigEl.classList.remove('hidden');
+        guestViewEl.classList.add('hidden');
+
+        const varEl = document.getElementById('lobby-variant-select');
+        const colEl = document.getElementById('lobby-color-select');
+        const clkEl = document.getElementById('lobby-clock-select');
+        const clkWrap = document.getElementById('lobby-clock-select-wrapper');
+        if (varEl) varEl.value = cfg.variant || 'classic';
+        if (colEl) colEl.value = cfg.leader_color || 'random';
+        if (clkEl) clkEl.value = String(cfg.clock || 0);
+        if (clkWrap) clkWrap.classList.toggle('hidden', cfg.variant === 'clash_chess');
+
+        launchBtn.disabled = !hasTwoPlayers || Boolean(state.leader_launched);
+        launchBtn.innerHTML = state.leader_launched
+            ? `${UI_ICONS.hourglass}<span>En attente que l'invité soit prêt...</span>`
+            : '<span>Lancer / Jouer</span>';
+    } else {
+        roleBadge.innerText = 'Invité';
+        roleBadge.classList.add('is-guest');
+        leaderConfigEl.classList.add('hidden');
+        guestViewEl.classList.remove('hidden');
+
+        const varName = VARIANT_NAMES[cfg.variant] || cfg.variant;
+        const clockName = cfg.variant === 'clash_chess'
+            ? '5 min (Temps Réel)'
+            : (cfg.clock === 180 ? '3 min' : (cfg.clock === 300 ? '5 min' : 'Sans pendule'));
+        const leaderColorLabel = cfg.leader_color === 'white'
+            ? 'Blancs (vous : Noirs)'
+            : (cfg.leader_color === 'black' ? 'Noirs (vous : Blancs)' : 'Aléatoire');
+        document.getElementById('lobby-guest-summary').innerHTML =
+            `Mode : <strong>${varName}</strong><br>Pendule : <strong>${clockName}</strong><br>Camp du Leader : <strong>${leaderColorLabel}</strong>`;
+
+        if (state.leader_launched && hasTwoPlayers) {
+            guestReadyBtn.classList.remove('hidden');
+            guestReadyBtn.disabled = false;
+        } else {
+            guestReadyBtn.classList.add('hidden');
+        }
+    }
+
+    if (!hasTwoPlayers) {
+        lobbyStatusEl.innerHTML = `${UI_ICONS.hourglass}<span>En attente d'un second joueur dans le salon...</span>`;
+    } else if (state.leader_launched) {
+        lobbyStatusEl.innerHTML = isLeader
+            ? `${UI_ICONS.hourglass}<span>Partie lancée ! En attente du clic « Prêt ! » de l'invité...</span>`
+            : '<span>Le Leader lance la partie — cliquez sur « Prêt ! » pour démarrer !</span>';
+    } else {
+        lobbyStatusEl.innerHTML = isLeader
+            ? '<span>Adversaire connecté ! Configurez la partie puis cliquez sur Lancer.</span>'
+            : `${UI_ICONS.hourglass}<span>En attente que le Leader lance la partie...</span>`;
+    }
+}
+
+function formatClassicClock(seconds) {
+    const s = Math.max(0, Math.ceil(seconds));
+    const mins = Math.floor(s / 60);
+    const secs = s % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function updateClocksDisplay() {
+    const pEl = document.getElementById('player-clock');
+    const oEl = document.getElementById('opponent-clock');
+    if (!pEl || !oEl) return;
+
+    if (!current_state || !current_state.clocks || current_state.variant === 'clash_chess') {
+        pEl.classList.add('hidden');
+        oEl.classList.add('hidden');
+        return;
+    }
+
+    pEl.classList.remove('hidden');
+    oEl.classList.remove('hidden');
+
+    const oppColor = player_color === 'white' ? 'black' : 'white';
+    const dtSec = clockSnapshot && current_state.clock_active_turn
+        ? Math.max(0, (performance.now() - clockSnapshotTime) / 1000)
+        : 0;
+
+    let myTime = current_state.clocks[player_color] ?? 0;
+    let oppTime = current_state.clocks[oppColor] ?? 0;
+    if (current_state.clock_active_turn === player_color) myTime = Math.max(0, myTime - dtSec);
+    if (current_state.clock_active_turn === oppColor) oppTime = Math.max(0, oppTime - dtSec);
+
+    pEl.innerText = formatClassicClock(myTime);
+    oEl.innerText = formatClassicClock(oppTime);
+
+    pEl.classList.toggle('clock-active', current_state.clock_active_turn === player_color);
+    oEl.classList.toggle('clock-active', current_state.clock_active_turn === oppColor);
+    pEl.classList.toggle('clock-low', myTime <= 20 && myTime > 0);
+    oEl.classList.toggle('clock-low', oppTime <= 20 && oppTime > 0);
+}
+
+function updateCountdownUI(state) {
+    const overlay = document.getElementById('countdown-overlay');
+    const numEl = document.getElementById('countdown-number');
+    if (!overlay || !numEl) return;
+    if (state && state.countdown && state.countdown > 0) {
+        numEl.innerText = String(state.countdown);
+        overlay.classList.remove('hidden');
+    } else {
+        overlay.classList.add('hidden');
+    }
+}
+
+function updateRematchUI(state) {
+    const rematchBtn = document.getElementById('rematch-btn');
+    const returnLobbyBtn = document.getElementById('return-lobby-btn');
+    const resignBtn = document.getElementById('resign-btn');
+    const rematchStatus = document.getElementById('rematch-status');
+    const colorModal = document.getElementById('rematch-color-modal');
+    if (!rematchBtn || !rematchStatus || !resignBtn || !returnLobbyBtn || !colorModal) return;
+
+    const isGameOver = Boolean(state && state.status === 'game_over');
+    resignBtn.classList.toggle('hidden', !state || isGameOver || Boolean(state.in_lobby));
+
+    if (!state || !isGameOver) {
+        rematchBtn.classList.add('hidden');
+        rematchBtn.disabled = false;
+        returnLobbyBtn.classList.add('hidden');
+        colorModal.classList.add('hidden');
+        rematchStatus.classList.add('hidden');
+        rematchStatus.innerText = '';
+        return;
+    }
+
+    returnLobbyBtn.classList.toggle('hidden', !state.is_leader);
+
+    if (state.rematch_chooser) {
+        rematchBtn.classList.add('hidden');
+        if (state.rematch_chooser === player_color) {
+            colorModal.classList.remove('hidden');
+            rematchStatus.classList.remove('hidden');
+            rematchStatus.innerText = 'Vous avez perdu — choisissez votre couleur pour la revanche !';
+        } else {
+            colorModal.classList.add('hidden');
+            rematchStatus.classList.remove('hidden');
+            rematchStatus.innerText = "L'adversaire (perdant) choisit sa couleur pour la revanche...";
+        }
+        return;
+    }
+
+    colorModal.classList.add('hidden');
+    const reqs = Array.isArray(state.rematch_requests) ? state.rematch_requests : [];
+    const oppColor = player_color === 'white' ? 'black' : 'white';
+    const iRequested = reqs.includes(player_color);
+    const oppRequested = reqs.includes(oppColor);
+
+    rematchBtn.classList.remove('hidden');
+    rematchBtn.disabled = iRequested;
+    if (iRequested && !oppRequested) {
+        rematchStatus.classList.remove('hidden');
+        rematchStatus.innerText = "En attente de l'adversaire...";
+    } else if (oppRequested && !iRequested) {
+        rematchStatus.classList.remove('hidden');
+        rematchStatus.innerText = "L'adversaire veut rejouer !";
+    } else {
+        rematchStatus.classList.add('hidden');
+        rematchStatus.innerText = '';
+    }
+}
+
 function joinGame(room_id, color) {
     game_room = room_id;
     player_color = color;
     sessionStorage.setItem('chess_room_id', game_room);
     
+    if (demoLoopIntervalId) {
+        clearInterval(demoLoopIntervalId);
+        demoLoopIntervalId = null;
+    }
+
     document.getElementById('header').classList.add('hidden');
     const shareUrl = new URL(window.location.href);
     shareUrl.searchParams.set('join', room_id);
@@ -174,40 +833,93 @@ function joinGame(room_id, color) {
     const lobbyStatusEl = document.getElementById('lobby-status');
     if (player_color === 'white' || player_color === 'black') {
         const sideName = player_color === 'white' ? 'Blancs' : 'Noirs';
-        lobbyStatusEl.innerText = `⏳ En attente de l'adversaire... (Vous jouez les ${sideName})`;
+        lobbyStatusEl.innerHTML = `${UI_ICONS.hourglass}<span>En attente de l'adversaire... (Vous jouez les ${sideName})</span>`;
     } else {
-        lobbyStatusEl.innerText = "⏳ En attente de l'adversaire...";
+        lobbyStatusEl.innerHTML = `${UI_ICONS.hourglass}<span>En attente de l'adversaire...</span>`;
     }
     document.getElementById('lobby-area').classList.remove('hidden');
 
+    if (clockTickIntervalId) clearInterval(clockTickIntervalId);
+    clockTickIntervalId = setInterval(updateClocksDisplay, 150);
+
     ws = new WebSocket(`${WS_URL}/${game_room}/${player_color}`);
     ws.onmessage = (event) => {
+        const prevStatus = current_state ? current_state.status : null;
+        const prevBoardPieces = (current_state && current_state.board)
+            ? current_state.board.flat().filter(Boolean).length
+            : null;
         current_state = JSON.parse(event.data);
+
         if (
             (current_state.assigned_color === 'white' || current_state.assigned_color === 'black') &&
             player_color !== current_state.assigned_color
         ) {
             player_color = current_state.assigned_color;
             sessionStorage.setItem('chess_player_color', player_color);
-            const sideName = player_color === 'white' ? 'Blancs' : 'Noirs';
-            lobbyStatusEl.innerText = `⏳ En attente de l'adversaire... (Vous jouez les ${sideName})`;
-            if (clashModeActive) {
+            if (clashModeActive && !current_state.in_lobby) {
                 enterClashMode();
             }
         }
-        const clashStarted = current_state.clash && current_state.clash.started;
-        if (current_state.players_count >= 2 || clashStarted || current_state.status === 'game_over') {
-            document.getElementById('lobby-area').classList.add('hidden');
-            document.getElementById('game-area').classList.remove('hidden');
+
+        if (current_state.in_lobby) {
+            renderLobby(current_state);
+            return;
         }
+
+        document.getElementById('lobby-area').classList.add('hidden');
+        document.getElementById('game-area').classList.remove('hidden');
         document.getElementById('variant-title').innerText = "Mode : " + (VARIANT_NAMES[current_state.variant] || current_state.variant);
 
+        updateCountdownUI(current_state);
+        updateRematchUI(current_state);
+
         if (current_state.variant === 'clash_chess' && current_state.clash) {
+            document.getElementById('history-nav-bar').classList.add('hidden');
+            document.getElementById('fog-vision-controls').classList.add('hidden');
+            updateClocksDisplay();
             handleClashStateUpdate(current_state);
             return;
         }
         if (clashModeActive) {
             exitClashMode();
+        }
+
+        // Classic chess audio feedback on new move
+        const lm = current_state.last_move;
+        const moveSig = lm ? `${JSON.stringify(lm)}_${current_state.turn}_${current_state.status}` : null;
+        if (moveSig && moveSig !== lastAudioMoveSignature && prevStatus !== null) {
+            const curBoardPieces = current_state.board ? current_state.board.flat().filter(Boolean).length : null;
+            const wasCapture = prevBoardPieces !== null && curBoardPieces !== null && curBoardPieces < prevBoardPieces;
+            const isCastle = lm && Array.isArray(lm.from) && Array.isArray(lm.to) && Math.abs(lm.to[1] - lm.from[1]) >= 2 && (lm.from[0] === 0 || lm.from[0] === 7);
+            if (current_state.in_check) {
+                SoundEngine.playClassicCheck();
+            } else if (isCastle) {
+                SoundEngine.playClassicCastle();
+            } else if (wasCapture) {
+                SoundEngine.playClassicCapture();
+            } else {
+                SoundEngine.playClassicMove();
+            }
+        }
+        lastAudioMoveSignature = moveSig;
+        lastAudioStatus = current_state.status;
+
+        // Clock snapshot
+        clockSnapshot = current_state.clocks;
+        clockSnapshotTime = performance.now();
+        updateClocksDisplay();
+
+        // History review initialization when transitioning to game_over
+        if (current_state.status === 'game_over' && Array.isArray(current_state.history) && current_state.history.length > 0) {
+            if (prevStatus !== 'game_over' || historyIndex === null) {
+                historyIndex = current_state.history.length - 1;
+                fogVisionMode = 'omniscient';
+                document.querySelectorAll('.fog-eye-btn').forEach(b => {
+                    b.classList.toggle('active', b.dataset.vision === 'omniscient');
+                });
+            }
+        } else {
+            historyIndex = null;
         }
 
         updateStatus();
@@ -219,13 +931,36 @@ function joinGame(room_id, color) {
 }
 
 function updateStatus() {
+    const go = document.getElementById('game-over-message');
+    const histBar = document.getElementById('history-nav-bar');
+    const fogBar = document.getElementById('fog-vision-controls');
+
     if (current_state.status === 'game_over') {
-        const go = document.getElementById('game-over-message');
         go.classList.remove('hidden');
-        go.innerText = current_state.winner === 'draw' ? "Match Nul / Égalité parfaite !" : `Victoire du joueur : ${current_state.winner.toUpperCase()} !`;
+        if (current_state.win_reason === 'timeout') {
+            const winLabel = current_state.winner === 'white' ? 'BLANCS' : 'NOIRS';
+            go.innerText = `Temps écoulé ! Victoire des ${winLabel} !`;
+        } else if (current_state.win_reason === 'resign') {
+            const winLabel = current_state.winner === 'white' ? 'BLANCS' : 'NOIRS';
+            go.innerText = `Victoire des ${winLabel} par forfait !`;
+        } else {
+            go.innerText = current_state.winner === 'draw' ? "Match Nul / Égalité parfaite !" : `Victoire du joueur : ${current_state.winner.toUpperCase()} !`;
+        }
         document.getElementById('status-message').innerText = "Partie terminée";
         document.getElementById('promotion-modal').classList.add('hidden');
+        if (Array.isArray(current_state.history) && current_state.history.length > 0) {
+            histBar.classList.remove('hidden');
+            if (current_state.variant === 'fog') {
+                fogBar.classList.remove('hidden');
+            } else {
+                fogBar.classList.add('hidden');
+            }
+        }
         return;
+    } else {
+        go.classList.add('hidden');
+        histBar.classList.add('hidden');
+        fogBar.classList.add('hidden');
     }
     
     if (current_state.status === 'awaiting_promotion') {
@@ -242,6 +977,11 @@ function updateStatus() {
     } else {
         document.getElementById('promotion-modal').classList.add('hidden');
     }
+
+    if (current_state.countdown && current_state.countdown > 0) {
+        document.getElementById('status-message').innerText = `Début de la partie dans ${current_state.countdown}...`;
+        return;
+    }
     
     const myTurn = current_state.turn === player_color;
     let msg = myTurn ? "C'est à vous de jouer" : "Tour de l'adversaire";
@@ -251,7 +991,7 @@ function updateStatus() {
         else if (!current_state.bataille_ready[player_color === 'white' ? 'black' : 'white']) msg = "Adversaire place ses pièces...";
     }
     if (current_state.variant === 'hidden_queen' && !current_state.hq_chosen) {
-        msg = "Choisissez votre Dame Cachée !";
+        msg = "Choisissez votre Dame Cachée (pion surligné) !";
         document.getElementById('hidden-queen-overlay').classList.remove('hidden');
     } else {
         document.getElementById('hidden-queen-overlay').classList.add('hidden');
@@ -268,12 +1008,39 @@ function renderBoard() {
         current_state.bataille_ready &&
         !(current_state.bataille_ready.white && current_state.bataille_ready.black);
 
+    // Determine displayed board, vision_map, and last_move (live vs post-game history)
+    let displayBoard = current_state.board;
+    let displayVision = current_state.vision_map;
+    let displayLastMove = current_state.last_move;
+
+    if (current_state.status === 'game_over' && Array.isArray(current_state.history) && current_state.history.length > 0) {
+        const maxIdx = current_state.history.length - 1;
+        const idx = historyIndex === null ? maxIdx : Math.max(0, Math.min(maxIdx, historyIndex));
+        const entry = current_state.history[idx];
+        displayBoard = entry.board;
+        displayLastMove = entry.last_move;
+
+        document.getElementById('hist-counter').innerText = `${idx} / ${maxIdx}`;
+        document.getElementById('hist-first-btn').disabled = idx <= 0;
+        document.getElementById('hist-prev-btn').disabled = idx <= 0;
+        document.getElementById('hist-next-btn').disabled = idx >= maxIdx;
+        document.getElementById('hist-last-btn').disabled = idx >= maxIdx;
+
+        if (current_state.variant === 'fog') {
+            if (fogVisionMode === 'white') displayVision = entry.vision_white;
+            else if (fogVisionMode === 'black') displayVision = entry.vision_black;
+            else displayVision = null; // Omniscient
+        }
+    }
+
+    const isHqSelecting = current_state.variant === 'hidden_queen' && !current_state.hq_chosen && current_state.status !== 'game_over';
+
     for (let r = 0; r < 8; r++) {
         const rowData = isReversed ? 7 - r : r;
         const tr = document.createElement('tr');
         for (let c = 0; c < 8; c++) {
             const colData = isReversed ? 7 - c : c;
-            const piece = current_state.board[rowData][colData];
+            let piece = displayBoard[rowData][colData];
             const td = document.createElement('td');
             td.className = ((rowData + colData) % 2 === 1) ? 'dark-square' : 'light-square';
 
@@ -281,22 +1048,45 @@ function renderBoard() {
                 td.classList.add('bataille-enemy-zone');
             }
             
-            // Fog of war
-            if (current_state.vision_map && !current_state.vision_map[rowData][colData]) {
+            // Fog of war masking
+            if (displayVision && !displayVision[rowData][colData]) {
                 td.classList.add('fog-square');
+                piece = '';
+            }
+
+            // Last move highlight (when visible)
+            if (displayLastMove && current_state.variant !== 'clash_chess') {
+                const lmFrom = displayLastMove.from;
+                const lmTo = displayLastMove.to;
+                const isLmFrom = Array.isArray(lmFrom) && lmFrom[0] === rowData && lmFrom[1] === colData;
+                const isLmTo = Array.isArray(lmTo) && lmTo[0] === rowData && lmTo[1] === colData;
+                if (isLmFrom || isLmTo) {
+                    td.classList.add('last-move-square');
+                }
+            }
+
+            // Highlight eligible pawns in Hidden Queen setup
+            if (isHqSelecting && piece && piece.toLowerCase() === 'p') {
+                const isOwnPawn = (player_color === 'white' && piece === 'P') || (player_color === 'black' && piece === 'p');
+                if (isOwnPawn) {
+                    td.classList.add('hq-eligible-pawn');
+                }
             }
             
-            // Highlight logic
+            // Highlight legal moves & explicit castling (both King dest & Rook)
             const keyStr = selected_pos ? (Array.isArray(selected_pos) ? `${selected_pos[0]},${selected_pos[1]}` : selected_pos) : null;
-            if (keyStr && current_state.legal_moves && current_state.legal_moves[keyStr]) {
+            if (keyStr && current_state.legal_moves && current_state.legal_moves[keyStr] && current_state.status !== 'game_over') {
                 const moves = current_state.legal_moves[keyStr];
                 for (let m of moves) {
                     if (m.to[0] === rowData && m.to[1] === colData) {
                         td.classList.add(m.is_capture ? 'highlight-capture' : 'highlight-move');
                     }
+                    if (m.is_castling && m.rook_from && m.rook_from[0] === rowData && m.rook_from[1] === colData) {
+                        td.classList.add('highlight-castling-rook');
+                    }
                 }
             }
-            if (selected_pos && Array.isArray(selected_pos) && selected_pos[0] === rowData && selected_pos[1] === colData) {
+            if (selected_pos && Array.isArray(selected_pos) && selected_pos[0] === rowData && selected_pos[1] === colData && current_state.status !== 'game_over') {
                 td.classList.add('selected');
             }
 
@@ -310,17 +1100,12 @@ function renderBoard() {
                 span.innerHTML = getPieceSvgMarkup(piece);
                 
                 // Show secret crown badge to the owner of the Hidden Queen
-                if (current_state.variant === 'hidden_queen' && current_state.my_hidden_queen) {
+                if (current_state.variant === 'hidden_queen' && current_state.my_hidden_queen && current_state.status !== 'game_over') {
                     const [hqr, hqc] = current_state.my_hidden_queen;
                     if (rowData === hqr && colData === hqc) {
                         const badge = document.createElement('span');
-                        badge.innerText = '👑';
-                        badge.style.position = 'absolute';
-                        badge.style.top = '2px';
-                        badge.style.right = '4px';
-                        badge.style.fontSize = '0.9rem';
-                        badge.style.zIndex = '5';
-                        badge.style.pointerEvents = 'none';
+                        badge.className = 'hq-crown-badge';
+                        badge.innerHTML = UI_ICONS.crown;
                         td.appendChild(badge);
                     }
                 }
@@ -421,18 +1206,17 @@ function onSquareClick(e) {
         return;
     }
 
-    // Hidden Queen setup phase
+    // Hidden Queen setup phase (direct click on highlighted eligible pawn)
     if (current_state.variant === 'hidden_queen' && !current_state.hq_chosen) {
         if (piece && piece.toLowerCase() === 'p' && ((player_color === 'white' && piece === piece.toUpperCase()) || (player_color === 'black' && piece === piece.toLowerCase()))) {
-            if (confirm("Désigner ce pion comme votre Dame Cachée secrète ?")) {
-                if (ws && ws.readyState === WebSocket.OPEN) {
-                    ws.send(JSON.stringify({ type: 'hidden_queen_setup', pos: [r, c] }));
-                }
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'hidden_queen_setup', pos: [r, c] }));
             }
         }
         return;
     }
 
+    if (current_state.countdown && current_state.countdown > 0) return;
     if (current_state.turn !== player_color || current_state.status !== 'playing') return;
 
     if (selected_pos) {
@@ -441,6 +1225,10 @@ function onSquareClick(e) {
         if (current_state.legal_moves && current_state.legal_moves[keyStr]) {
             for (let m of current_state.legal_moves[keyStr]) {
                 if (m.to[0] === r && m.to[1] === c) {
+                    moveFound = m;
+                    break;
+                }
+                if (m.is_castling && m.rook_from && m.rook_from[0] === r && m.rook_from[1] === c) {
                     moveFound = m;
                     break;
                 }
@@ -857,6 +1645,7 @@ function triggerClashEventFX(ev) {
         const bx = ev.x + 0.5;
         const by = ev.y + 0.5;
         triggerClashShake();
+        SoundEngine.playClashCapture();
         if (ev.outcome === 'king_captured') {
             spawnBurst(bx, by, '#facc15', 30, 4.2);
             spawnBurst(bx, by, '#f43f5e', 20, 3.0);
@@ -873,6 +1662,7 @@ function triggerClashEventFX(ev) {
     } else if (ev.kind === 'promote') {
         const bx = ev.col + 0.5;
         const by = ev.row + 0.5;
+        SoundEngine.playClashPromote();
         spawnBurst(bx, by, '#facc15', 22, 3.1);
         clashShockwaves.push({ bx, by, life: 0, maxLife: 0.45, maxRadius: 0.9, color: '#facc15' });
     }
@@ -1676,6 +2466,7 @@ function onClashSquareClick(e) {
                         piece_id: selPiece.id,
                         to: [r, c]
                     }));
+                    SoundEngine.playClashMove();
                 }
                 selectedClashPieceId = null;
                 refreshClashBoardHighlights();

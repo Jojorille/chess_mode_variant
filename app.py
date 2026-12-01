@@ -12,6 +12,7 @@ app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 PIECES_SCORE = {'p': 1, 'n': 3, 'b': 3, 'r': 5, 'q': 9, 'k': 3}
+VALID_VARIANTS = ('classic', 'chess960', 'clubhouse', 'fog', 'antichess', 'hidden_queen', 'bataille', 'clash_chess')
 
 class ChessEngine:
     @staticmethod
@@ -137,6 +138,18 @@ class ChessEngine:
         return moves
 
     @staticmethod
+    def is_square_attacked(board, target_r, target_c, attacker_color, hidden_queen=None):
+        for r in range(8):
+            for c in range(8):
+                p = board[r][c]
+                if p and ((attacker_color == 'white' and p.isupper()) or (attacker_color == 'black' and p.islower())):
+                    opp_moves = ChessEngine.get_piece_moves(board, r, c, attacker_color, 'classic', hidden_queen)
+                    for m in opp_moves:
+                        if m['to'] == [target_r, target_c]:
+                            return True
+        return False
+
+    @staticmethod
     def is_in_check(board, turn, hidden_queen=None):
         kr, kc = -1, -1
         king_char = 'K' if turn == 'white' else 'k'
@@ -149,26 +162,90 @@ class ChessEngine:
                 break
         if kr == -1:
             return False
-        
+
         opp = 'black' if turn == 'white' else 'white'
-        for r in range(8):
-            for c in range(8):
-                p = board[r][c]
-                if p and ((opp == 'white' and p.isupper()) or (opp == 'black' and p.islower())):
-                    opp_moves = ChessEngine.get_piece_moves(board, r, c, opp, 'classic', hidden_queen)
-                    for m in opp_moves:
-                        if m['to'] == [kr, kc]:
-                            return True
-        return False
+        return ChessEngine.is_square_attacked(board, kr, kc, opp, hidden_queen)
 
     @staticmethod
-    def get_legal_moves(board, turn, variant, pockets, hidden_queen, en_passant_target=None):
+    def get_castling_moves(board, turn, variant, hidden_queen, castling_rights):
+        if not castling_rights or variant not in ('classic', 'clubhouse', 'chess960', 'fog', 'hidden_queen'):
+            return []
+        rights = castling_rights.get(turn)
+        if not rights:
+            return []
+
+        home_row = 7 if turn == 'white' else 0
+        king_char = 'K' if turn == 'white' else 'k'
+        rook_char = 'R' if turn == 'white' else 'r'
+        opp = 'black' if turn == 'white' else 'white'
+
+        king_col = None
+        for c in range(8):
+            if board[home_row][c] == king_char:
+                king_col = c
+                break
+        if king_col is None:
+            return []
+
+        castling_moves = []
+        side_targets = (
+            ('kingside', 6, 5),
+            ('queenside', 2, 3),
+        )
+        for side, king_dest, rook_dest in side_targets:
+            rook_col = rights.get(side)
+            if rook_col is None or not (0 <= rook_col < 8):
+                continue
+            if board[home_row][rook_col] != rook_char:
+                continue
+
+            # All squares traversed by King and Rook must be empty (except King & Rook themselves)
+            path_min = min(king_col, king_dest, rook_col, rook_dest)
+            path_max = max(king_col, king_dest, rook_col, rook_dest)
+            blocked = False
+            for c in range(path_min, path_max + 1):
+                if c in (king_col, rook_col):
+                    continue
+                if board[home_row][c] != '':
+                    blocked = True
+                    break
+            if blocked:
+                continue
+
+            # King cannot castle out of, through, or into check (except Fog of War where check is not enforced)
+            if variant != 'fog':
+                k_step = 1 if king_dest >= king_col else -1
+                attacked = False
+                for c in range(king_col, king_dest + k_step, k_step):
+                    if ChessEngine.is_square_attacked(board, home_row, c, opp, hidden_queen):
+                        attacked = True
+                        break
+                if attacked:
+                    continue
+
+            castling_moves.append({
+                'from': [home_row, king_col],
+                'to': [home_row, king_dest],
+                'is_capture': False,
+                'is_ep': False,
+                'is_castling': side,
+                'rook_from': [home_row, rook_col],
+                'rook_to': [home_row, rook_dest],
+            })
+
+        return castling_moves
+
+    @staticmethod
+    def get_legal_moves(board, turn, variant, pockets, hidden_queen, en_passant_target=None, castling_rights=None):
         moves = []
         for r in range(8):
             for c in range(8):
                 p = board[r][c]
                 if p and ((turn == 'white' and p.isupper()) or (turn == 'black' and p.islower())):
                     moves.extend(ChessEngine.get_piece_moves(board, r, c, turn, variant, hidden_queen, en_passant_target))
+
+        if castling_rights:
+            moves.extend(ChessEngine.get_castling_moves(board, turn, variant, hidden_queen, castling_rights))
                     
         if variant == 'clubhouse':
             for r in range(8):
@@ -186,6 +263,10 @@ class ChessEngine:
             
         legal_moves = []
         for m in moves:
+            if m.get('is_castling'):
+                legal_moves.append(m)
+                continue
+
             temp_board = copy.deepcopy(board)
             if m['from'] == 'drop':
                 temp_board[m['to'][0]][m['to'][1]] = m['piece']
@@ -236,30 +317,224 @@ class ChessEngine:
         return vision
 
 class GameRoom:
-    def __init__(self, room_id, variant, host_color='white'):
+    def __init__(self, room_id, variant, host_color='white', clock_seconds=0, in_lobby=False, leader_color_choice='random'):
         self.room_id = room_id
-        self.variant = variant
+        self.variant = variant if variant in VALID_VARIANTS else 'classic'
         self.host_color = host_color if host_color in ('white', 'black') else 'white'
         self.guest_color = 'black' if self.host_color == 'white' else 'white'
-        self.players = {} 
+        self.clock_seconds = clock_seconds if (self.variant != 'clash_chess' and clock_seconds in (180, 300)) else None
+        self.players = {}
+        self.in_lobby = in_lobby
+        self.leader_ws = None
+        self.leader_color_choice = leader_color_choice if leader_color_choice in ('white', 'black', 'random') else 'random'
+        self.leader_launched = False
+        self.guest_ready = False
+        self.rematch_chooser = None
+        self.clash_task = None
+        self.clock_task = None
+        self.countdown_task = None
+        self.reset_state()
+
+    def is_leader(self, ws):
+        return ws is not None and ws is self.leader_ws
+
+    def cancel_tasks(self):
+        for task_attr in ('clash_task', 'clock_task', 'countdown_task'):
+            t = getattr(self, task_attr, None)
+            if t and not t.done():
+                t.cancel()
+            setattr(self, task_attr, None)
+
+    def assign_colors_for_choice(self, chooser_ws, choice):
+        other_ws = next((s for s in self.players.values() if s is not chooser_ws), None)
+        if chooser_ws is None and len(self.players) < 2:
+            return
+        resolved = choice if choice in ('white', 'black') else random.choice(['white', 'black'])
+        opp_color = 'black' if resolved == 'white' else 'white'
+
+        if chooser_ws is not None and other_ws is not None:
+            self.players = {resolved: chooser_ws, opp_color: other_ws}
+        elif chooser_ws is not None:
+            self.players = {resolved: chooser_ws}
+        elif 'white' in self.players and 'black' in self.players:
+            ws_w, ws_b = self.players['white'], self.players['black']
+            if random.choice([True, False]):
+                self.players = {'white': ws_b, 'black': ws_w}
+
+        if self.leader_ws is not None:
+            leader_assigned = next((c for c, s in self.players.items() if s is self.leader_ws), None)
+            if leader_assigned in ('white', 'black'):
+                self.host_color = leader_assigned
+                self.guest_color = 'black' if leader_assigned == 'white' else 'white'
+        elif chooser_ws is not None:
+            self.host_color = resolved
+            self.guest_color = opp_color
+
+    def enter_lobby(self):
+        self.cancel_tasks()
+        self.in_lobby = True
+        self.leader_launched = False
+        self.guest_ready = False
+        self.rematch_requests.clear()
+        self.rematch_chooser = None
+        self.countdown_until = None
+        self.countdown_seconds = 0
+        self.countdown_started = False
+
+    def start_match_from_lobby(self):
+        self.cancel_tasks()
+        self.assign_colors_for_choice(self.leader_ws, self.leader_color_choice)
+        self.in_lobby = False
+        self.leader_launched = False
+        self.guest_ready = False
+        self.rematch_chooser = None
+        self.reset_state()
+        self.update_legal_moves()
+
+    def start_rematch_with_choice(self, chooser_ws, choice):
+        self.cancel_tasks()
+        self.assign_colors_for_choice(chooser_ws, choice)
+        self.in_lobby = False
+        self.leader_launched = False
+        self.guest_ready = False
+        self.rematch_chooser = None
+        self.reset_state()
+        self.update_legal_moves()
+
+    def reset_state(self):
         self.turn = 'white'
         self.pockets = {'white': [], 'black': []}
         self.history = []
+        self.last_move = None
         self.en_passant_target = None
-        
+        self.in_check = False
+        self.win_reason = None
+        self.rematch_chooser = None
+
         self.hidden_queen = {'white': None, 'black': None}
         self.hidden_queen_revealed = {'white': False, 'black': False}
-        self.bataille_ready = {'white': False, 'black': False} if variant == 'bataille' else None
-        self.bataille_bench = {'white': ['R','N','B','Q','K','B','N','R','P','P','P','P','P','P','P','P'], 'black': ['r','n','b','q','k','b','n','r','p','p','p','p','p','p','p','p']}
-        
+        self.bataille_ready = {'white': False, 'black': False} if self.variant == 'bataille' else None
+        self.bataille_bench = {
+            'white': ['R','N','B','Q','K','B','N','R','P','P','P','P','P','P','P','P'],
+            'black': ['r','n','b','q','k','b','n','r','p','p','p','p','p','p','p','p'],
+        }
+
         self.promotion_pending = None
-        self.clash_engine = ClashChessEngine() if variant == 'clash_chess' else None
-        self.clash_task = None
-        
-        self.board = self.init_board(variant)
+        self.clash_engine = ClashChessEngine() if self.variant == 'clash_chess' else None
+
+        self.board = self.init_board(self.variant)
+        self.castling_rights = self._init_castling_rights()
         self.legal_moves = {}
-        self.status = "waiting" if variant == 'clash_chess' else "playing"
+        self.status = "waiting" if self.variant == 'clash_chess' else "playing"
         self.winner = None
+
+        self.clocks = {'white': float(self.clock_seconds), 'black': float(self.clock_seconds)} if self.clock_seconds else None
+        self.last_turn_timestamp = None
+        self.countdown_until = None
+        self.countdown_seconds = 0
+        self.countdown_started = False
+        self.rematch_requests = set()
+
+        if self.setup_completed() and self.variant != 'clash_chess':
+            self.record_history_snapshot()
+
+    def _init_castling_rights(self):
+        if self.variant not in ('classic', 'clubhouse', 'chess960', 'fog', 'hidden_queen'):
+            return None
+        rights = {}
+        for color, row, k_char, r_char in (('white', 7, 'K', 'R'), ('black', 0, 'k', 'r')):
+            king_col = next((c for c in range(8) if self.board[row][c] == k_char), None)
+            rook_cols = [c for c in range(8) if self.board[row][c] == r_char]
+            if king_col is not None and len(rook_cols) >= 2:
+                q_rook = min(rook_cols)
+                k_rook = max(rook_cols)
+                rights[color] = {
+                    'queenside': q_rook if q_rook < king_col else None,
+                    'kingside': k_rook if k_rook > king_col else None,
+                }
+            else:
+                rights[color] = {'queenside': None, 'kingside': None}
+        return rights
+
+    def update_castling_rights_for_move(self, color, sr, sc, tr, tc, moving_piece):
+        if not self.castling_rights:
+            return
+        home_row = 7 if color == 'white' else 0
+        if moving_piece.lower() == 'k':
+            self.castling_rights[color] = {'kingside': None, 'queenside': None}
+        elif moving_piece.lower() == 'r' and sr == home_row:
+            for side in ('kingside', 'queenside'):
+                if self.castling_rights[color].get(side) == sc:
+                    self.castling_rights[color][side] = None
+
+        opp = 'black' if color == 'white' else 'white'
+        opp_home = 7 if opp == 'white' else 0
+        if tr == opp_home:
+            for side in ('kingside', 'queenside'):
+                if self.castling_rights[opp].get(side) == tc:
+                    self.castling_rights[opp][side] = None
+
+    def setup_completed(self):
+        if self.variant == 'bataille':
+            return bool(self.bataille_ready['white'] and self.bataille_ready['black'])
+        if self.variant == 'hidden_queen':
+            return bool(self.hidden_queen['white'] and self.hidden_queen['black'])
+        return True
+
+    def is_in_countdown(self):
+        return self.countdown_until is not None and time.monotonic() < self.countdown_until
+
+    def is_clock_active(self):
+        return (
+            self.clocks is not None
+            and self.variant != 'clash_chess'
+            and self.status in ('playing', 'awaiting_promotion')
+            and self.setup_completed()
+            and not self.is_in_countdown()
+            and len(self.players) >= 2
+        )
+
+    def sync_active_clock(self):
+        if not self.is_clock_active():
+            return False
+        now = time.monotonic()
+        if self.last_turn_timestamp is None:
+            self.last_turn_timestamp = now
+            return False
+        elapsed = max(0.0, now - self.last_turn_timestamp)
+        self.last_turn_timestamp = now
+        self.clocks[self.turn] = max(0.0, self.clocks[self.turn] - elapsed)
+        if self.clocks[self.turn] <= 0.0:
+            self.clocks[self.turn] = 0.0
+            self.status = 'game_over'
+            self.winner = 'black' if self.turn == 'white' else 'white'
+            self.win_reason = 'timeout'
+            self.legal_moves = {}
+            return True
+        return False
+
+    def record_history_snapshot(self):
+        if self.variant == 'clash_chess':
+            return
+        entry = {
+            'board': copy.deepcopy(self.board),
+            'last_move': copy.deepcopy(self.last_move),
+            'turn': self.turn,
+            'vision_white': (
+                ChessEngine.calculate_vision(self.board, 'white', self.hidden_queen, self.en_passant_target)
+                if self.variant == 'fog'
+                else None
+            ),
+            'vision_black': (
+                ChessEngine.calculate_vision(self.board, 'black', self.hidden_queen, self.en_passant_target)
+                if self.variant == 'fog'
+                else None
+            ),
+        }
+        self.history.append(entry)
+
+    def reset_for_rematch(self):
+        self.start_rematch_with_choice(None, 'random')
 
     def init_board(self, variant):
         empty_row = [''] * 8
@@ -304,15 +579,16 @@ class GameRoom:
                 for c in range(8):
                     board_to_send[r][c] = ''
 
-        # Masking for Fog of War
+        # Masking for Fog of War (only during active game; revealed at game_over for history/3 visions)
         if self.variant == 'fog':
             vision_map = ChessEngine.calculate_vision(
                 self.board, color, self.hidden_queen, self.en_passant_target
             )
-            for r in range(8):
-                for c in range(8):
-                    if not vision_map[r][c]:
-                        board_to_send[r][c] = ''
+            if self.status != 'game_over':
+                for r in range(8):
+                    for c in range(8):
+                        if not vision_map[r][c]:
+                            board_to_send[r][c] = ''
 
         # Hide unrevealed hidden queens from the opponent
         if self.variant == 'hidden_queen':
@@ -342,7 +618,19 @@ class GameRoom:
             self.legal_moves = {}
             return
             
-        moves = ChessEngine.get_legal_moves(self.board, self.turn, self.variant, self.pockets, self.hidden_queen, self.en_passant_target)
+        moves = ChessEngine.get_legal_moves(
+            self.board,
+            self.turn,
+            self.variant,
+            self.pockets,
+            self.hidden_queen,
+            self.en_passant_target,
+            self.castling_rights,
+        )
+        self.in_check = (
+            self.variant not in ('fog', 'antichess')
+            and ChessEngine.is_in_check(self.board, self.turn, self.hidden_queen)
+        )
         formatted = {}
         for m in moves:
             if m['from'] == 'drop':
@@ -394,15 +682,17 @@ rooms = {}
 
 async def run_clash_loop(room: GameRoom):
     """Server-authoritative real-time tick loop (>= 30 ticks/sec) for Clash Chess."""
-    loop_interval = min(TICK_INTERVAL, 1.0 / 35.0)
+    loop_interval = min(TICK_INTERVAL, 1.0 / 40.0)
     last_time = time.monotonic()
     next_tick_at = last_time
     try:
         while room.clash_engine and room.clash_engine.status == 'playing':
             next_tick_at += loop_interval
             sleep_dur = next_tick_at - time.monotonic()
-            if sleep_dur > 0.0:
-                await asyncio.sleep(sleep_dur * 0.75)
+            if sleep_dur > 0.018:
+                await asyncio.sleep(sleep_dur * 0.5)
+            elif sleep_dur > 0.0:
+                await asyncio.sleep(0)
             elif sleep_dur < -0.2:
                 next_tick_at = time.monotonic()
             else:
@@ -426,6 +716,74 @@ async def run_clash_loop(room: GameRoom):
             room.clash_task = None
 
 
+async def run_clock_loop(room: GameRoom):
+    """Server-authoritative chess clock loop for timed modes."""
+    last_broadcast = time.monotonic()
+    try:
+        while room.is_clock_active():
+            await asyncio.sleep(0.25)
+            timed_out = room.sync_active_clock()
+            now = time.monotonic()
+            if timed_out or (now - last_broadcast) >= 1.0:
+                last_broadcast = now
+                await broadcast_state(room)
+            if timed_out:
+                break
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if room.clock_task is asyncio.current_task():
+            room.clock_task = None
+
+
+async def run_countdown(room: GameRoom):
+    """Run a 3-second (3-2-1) countdown before starting gameplay."""
+    try:
+        room.countdown_until = time.monotonic() + 3.0
+        for sec in (3, 2, 1):
+            room.countdown_seconds = sec
+            await broadcast_state(room)
+            await asyncio.sleep(1.0)
+
+        room.countdown_until = None
+        room.countdown_seconds = 0
+        if room.variant == 'clash_chess' and room.clash_engine:
+            if not room.clash_engine.started and room.clash_engine.status != 'game_over':
+                room.clash_engine.start()
+                room.status = room.clash_engine.status
+                if room.clash_task is None or room.clash_task.done():
+                    room.clash_task = asyncio.create_task(run_clash_loop(room))
+        else:
+            room.last_turn_timestamp = time.monotonic()
+            if room.is_clock_active() and (room.clock_task is None or room.clock_task.done()):
+                room.clock_task = asyncio.create_task(run_clock_loop(room))
+        await broadcast_state(room)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if room.countdown_task is asyncio.current_task():
+            room.countdown_task = None
+
+
+def maybe_start_countdown(room: GameRoom):
+    """Start the 3-2-1 countdown once both players are connected and setup is done."""
+    if room.in_lobby:
+        return
+    if room.countdown_started:
+        return
+    if len(room.players) < 2:
+        return
+    if not room.setup_completed():
+        return
+    if room.status == 'game_over':
+        return
+    room.countdown_started = True
+    room.countdown_until = time.monotonic() + 3.0
+    room.countdown_seconds = 3
+    if room.countdown_task is None or room.countdown_task.done():
+        room.countdown_task = asyncio.create_task(run_countdown(room))
+
+
 @app.websocket("/ws/{room_id}/{player_color}")
 async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: str):
     await websocket.accept()
@@ -434,25 +792,25 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
     room = rooms[room_id]
 
     if player_color in ('guest', 'auto'):
-        player_color = room.guest_color
+        if room.guest_color not in room.players:
+            player_color = room.guest_color
+        elif room.host_color not in room.players:
+            player_color = room.host_color
+        else:
+            player_color = 'black' if 'white' in room.players else 'white'
     elif player_color not in ('white', 'black'):
         player_color = 'black' if 'white' in room.players else 'white'
+    elif player_color in room.players and room.players[player_color] is not websocket:
+        other = 'black' if player_color == 'white' else 'white'
+        if other not in room.players:
+            player_color = other
 
     room.players[player_color] = websocket
-
-    if room.variant == 'clash_chess' and room.clash_engine:
-        if (
-            'white' in room.players
-            and 'black' in room.players
-            and not room.clash_engine.started
-            and room.clash_engine.status != 'game_over'
-        ):
-            room.clash_engine.start()
-            room.status = room.clash_engine.status
-            if room.clash_task is None or room.clash_task.done():
-                room.clash_task = asyncio.create_task(run_clash_loop(room))
+    if room.leader_ws is None or room.leader_ws not in room.players.values():
+        room.leader_ws = websocket
 
     room.update_legal_moves()
+    maybe_start_countdown(room)
     await broadcast_state(room)
 
     try:
@@ -466,9 +824,79 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                 continue
             
             msg_type = message.get('type')
+            active_color = next((c for c, s in room.players.items() if s is websocket), player_color)
+
+            if msg_type == 'lobby_config':
+                if room.in_lobby and room.is_leader(websocket):
+                    new_variant = message.get('variant')
+                    if new_variant in VALID_VARIANTS:
+                        room.variant = new_variant
+                    try:
+                        new_clock = int(message.get('clock', 0))
+                    except (TypeError, ValueError):
+                        new_clock = 0
+                    room.clock_seconds = new_clock if (room.variant != 'clash_chess' and new_clock in (180, 300)) else None
+                    new_color = message.get('leader_color')
+                    if new_color in ('white', 'black', 'random'):
+                        room.leader_color_choice = new_color
+                    room.leader_launched = False
+                    room.guest_ready = False
+                    await broadcast_state(room)
+                continue
+
+            if msg_type == 'lobby_launch':
+                if room.in_lobby and room.is_leader(websocket) and len(room.players) >= 2:
+                    room.leader_launched = True
+                    room.guest_ready = False
+                    await broadcast_state(room)
+                continue
+
+            if msg_type == 'lobby_guest_ready':
+                if room.in_lobby and not room.is_leader(websocket) and room.leader_launched and len(room.players) >= 2:
+                    room.guest_ready = True
+                    room.start_match_from_lobby()
+                    maybe_start_countdown(room)
+                    await broadcast_state(room)
+                continue
+
+            if msg_type == 'return_to_lobby':
+                cur_status = room.clash_engine.status if (room.variant == 'clash_chess' and room.clash_engine) else room.status
+                if not room.in_lobby and cur_status == 'game_over' and room.is_leader(websocket):
+                    room.enter_lobby()
+                    await broadcast_state(room)
+                continue
+
+            if msg_type == 'request_rematch':
+                cur_status = room.clash_engine.status if (room.variant == 'clash_chess' and room.clash_engine) else room.status
+                if not room.in_lobby and cur_status == 'game_over' and active_color in ('white', 'black'):
+                    room.rematch_requests.add(active_color)
+                    if len(room.rematch_requests) >= 2 and 'white' in room.players and 'black' in room.players:
+                        cur_winner = room.clash_engine.winner if (room.variant == 'clash_chess' and room.clash_engine) else room.winner
+                        if cur_winner in ('white', 'black'):
+                            room.rematch_chooser = 'black' if cur_winner == 'white' else 'white'
+                        else:
+                            room.start_rematch_with_choice(None, 'random')
+                            maybe_start_countdown(room)
+                    await broadcast_state(room)
+                continue
+
+            if msg_type == 'rematch_choose_color':
+                cur_status = room.clash_engine.status if (room.variant == 'clash_chess' and room.clash_engine) else room.status
+                if not room.in_lobby and cur_status == 'game_over' and room.rematch_chooser == active_color:
+                    chosen_color = message.get('color')
+                    if chosen_color in ('white', 'black', 'random'):
+                        room.start_rematch_with_choice(websocket, chosen_color)
+                        maybe_start_countdown(room)
+                        await broadcast_state(room)
+                continue
+
+            if room.in_lobby:
+                continue
 
             if room.variant == 'clash_chess' and room.clash_engine:
                 if msg_type == 'clash_spawn':
+                    if room.is_in_countdown():
+                        continue
                     piece_type = message.get('piece')
                     try:
                         row = int(message.get('row'))
@@ -476,10 +904,12 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                     except (TypeError, ValueError):
                         continue
                     if isinstance(piece_type, str) and room.clash_engine.spawn_piece(
-                        player_color, piece_type, row, col
+                        active_color, piece_type, row, col
                     ):
                         await broadcast_state(room)
                 elif msg_type == 'clash_move':
+                    if room.is_in_countdown():
+                        continue
                     piece_id = message.get('piece_id')
                     to_pos = message.get('to')
                     if (
@@ -492,17 +922,17 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                             tc = int(to_pos[1])
                         except (TypeError, ValueError):
                             continue
-                        if room.clash_engine.move_piece(player_color, piece_id, tr, tc):
+                        if room.clash_engine.move_piece(active_color, piece_id, tr, tc):
                             await broadcast_state(room)
                 elif msg_type == 'clash_promote':
                     piece_id = message.get('piece_id')
                     chosen = message.get('piece')
                     if isinstance(piece_id, str) and isinstance(chosen, str):
-                        if room.clash_engine.promote_piece(player_color, piece_id, chosen):
+                        if room.clash_engine.promote_piece(active_color, piece_id, chosen):
                             await broadcast_state(room)
                 elif msg_type == 'resign':
                     if room.clash_engine.status != 'game_over':
-                        room.clash_engine.resign(player_color)
+                        room.clash_engine.resign(active_color)
                         room.status = room.clash_engine.status
                         room.winner = room.clash_engine.winner
                         if room.clash_task and not room.clash_task.done():
@@ -511,7 +941,13 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                 continue
             
             if msg_type == 'move':
-                if room.turn == player_color and room.status == "playing":
+                if room.is_in_countdown():
+                    await broadcast_state(room)
+                    continue
+                if room.sync_active_clock():
+                    await broadcast_state(room)
+                    continue
+                if room.turn == active_color and room.status == "playing":
                     m_in = message.get('move', {})
                     if not isinstance(m_in, dict):
                         continue
@@ -539,85 +975,112 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                     
                     if m['from'] == 'drop':
                         p_type = m['piece']
-                        if p_type in room.pockets[player_color]:
+                        if p_type in room.pockets[active_color]:
                             room.board[m['to'][0]][m['to'][1]] = p_type
-                            room.pockets[player_color].remove(p_type)
+                            room.pockets[active_color].remove(p_type)
                             room.en_passant_target = None
+                            room.last_move = {'from': 'drop', 'to': list(m['to'])}
                             room.turn = 'black' if room.turn == 'white' else 'white'
+                            room.last_turn_timestamp = time.monotonic()
+                            room.record_history_snapshot()
                     else:
                         sr, sc = m['from']
                         tr, tc = m['to']
                         moving_piece = room.board[sr][sc]
                         target_piece = room.board[tr][tc]
-                        
-                        # Handle capture
-                        if target_piece:
-                            room.pockets[player_color].append(target_piece.upper() if player_color == 'white' else target_piece.lower())
-                            if target_piece.lower() == 'k' and room.variant != 'antichess':
-                                room.status = "game_over"
-                                room.winner = player_color
-                        elif m.get('is_ep'):
-                            ep_piece = room.board[sr][tc]
-                            room.pockets[player_color].append(ep_piece.upper() if player_color == 'white' else ep_piece.lower())
-                            room.board[sr][tc] = ''
-                                
-                        room.board[tr][tc] = moving_piece
-                        room.board[sr][sc] = ''
-                        
-                        # En Passant logic setup
-                        if moving_piece.lower() == 'p' and abs(tr - sr) == 2:
-                            room.en_passant_target = [(sr + tr) // 2, sc]
-                        else:
+
+                        if m.get('is_castling'):
+                            rf_r, rf_c = m['rook_from']
+                            rt_r, rt_c = m['rook_to']
+                            rook_piece = room.board[rf_r][rf_c]
+                            room.board[sr][sc] = ''
+                            room.board[rf_r][rf_c] = ''
+                            room.board[tr][tc] = moving_piece
+                            room.board[rt_r][rt_c] = rook_piece
+                            room.update_castling_rights_for_move(active_color, sr, sc, tr, tc, moving_piece)
                             room.en_passant_target = None
-                        
-                        # Hidden queen logic
-                        if room.variant == 'hidden_queen':
-                            if room.hidden_queen[player_color] == [sr, sc]:
-                                room.hidden_queen[player_color] = [tr, tc]
-                                if m.get('hq_reveal'):
-                                    room.hidden_queen_revealed[player_color] = True
-                                    room.board[tr][tc] = 'Q' if player_color == 'white' else 'q'
+                        else:
+                            # Handle capture
+                            if target_piece:
+                                room.pockets[active_color].append(target_piece.upper() if active_color == 'white' else target_piece.lower())
+                                if target_piece.lower() == 'k' and room.variant != 'antichess':
+                                    room.status = "game_over"
+                                    room.winner = active_color
+                            elif m.get('is_ep'):
+                                ep_piece = room.board[sr][tc]
+                                room.pockets[active_color].append(ep_piece.upper() if active_color == 'white' else ep_piece.lower())
+                                room.board[sr][tc] = ''
+                                    
+                            room.board[tr][tc] = moving_piece
+                            room.board[sr][sc] = ''
+                            room.update_castling_rights_for_move(active_color, sr, sc, tr, tc, moving_piece)
+                            
+                            # En Passant logic setup
+                            if moving_piece.lower() == 'p' and abs(tr - sr) == 2:
+                                room.en_passant_target = [(sr + tr) // 2, sc]
+                            else:
+                                room.en_passant_target = None
+                            
+                            # Hidden queen logic
+                            if room.variant == 'hidden_queen':
+                                if room.hidden_queen[active_color] == [sr, sc]:
+                                    room.hidden_queen[active_color] = [tr, tc]
+                                    if m.get('hq_reveal'):
+                                        room.hidden_queen_revealed[active_color] = True
+                                        room.board[tr][tc] = 'Q' if active_color == 'white' else 'q'
+
+                        room.last_move = {'from': [sr, sc], 'to': [tr, tc]}
                         
                         # Promotion intercept
                         if room.status != "game_over" and moving_piece.lower() == 'p' and (tr == 0 or tr == 7):
                             room.status = "awaiting_promotion"
-                            room.promotion_pending = {'to': [tr, tc], 'color': player_color}
+                            room.promotion_pending = {'to': [tr, tc], 'color': active_color}
                         else:
                             if room.status != "game_over":
                                 room.turn = 'black' if room.turn == 'white' else 'white'
+                                room.last_turn_timestamp = time.monotonic()
+                            room.record_history_snapshot()
                             
                     room.update_legal_moves()
                     await broadcast_state(room)
                     
             elif msg_type == 'promote':
-                if room.status == "awaiting_promotion" and room.promotion_pending and room.promotion_pending['color'] == player_color:
+                if room.status == "awaiting_promotion" and room.promotion_pending and room.promotion_pending['color'] == active_color:
+                    if room.sync_active_clock():
+                        await broadcast_state(room)
+                        continue
                     tr, tc = room.promotion_pending['to']
                     chosen = message.get('piece', 'Q')
                     if chosen.upper() not in ['Q', 'R', 'B', 'N']:
                         chosen = 'Q'
-                    room.board[tr][tc] = chosen.upper() if player_color == 'white' else chosen.lower()
+                    room.board[tr][tc] = chosen.upper() if active_color == 'white' else chosen.lower()
                     room.status = "playing"
                     room.promotion_pending = None
                     room.turn = 'black' if room.turn == 'white' else 'white'
+                    room.last_turn_timestamp = time.monotonic()
+                    room.record_history_snapshot()
                     room.update_legal_moves()
                     await broadcast_state(room)
                     
             elif msg_type == 'hidden_queen_setup':
-                if room.variant == 'hidden_queen' and not room.hidden_queen[player_color]:
+                if room.variant == 'hidden_queen' and not room.hidden_queen[active_color]:
                     pos = message.get('pos')
                     if isinstance(pos, list) and len(pos) == 2:
                         r, c = pos
                         if 0 <= r < 8 and 0 <= c < 8:
                             piece = room.board[r][c]
-                            is_own_pawn = (piece == 'P' if player_color == 'white' else piece == 'p')
+                            is_own_pawn = (piece == 'P' if active_color == 'white' else piece == 'p')
                             if is_own_pawn:
-                                room.hidden_queen[player_color] = [r, c]
+                                room.hidden_queen[active_color] = [r, c]
+                                if room.setup_completed() and not room.history:
+                                    room.record_history_snapshot()
                                 room.update_legal_moves()
+                                maybe_start_countdown(room)
                                 await broadcast_state(room)
                     
             elif msg_type == 'bataille_place':
-                if room.variant == 'bataille' and not room.bataille_ready[player_color]:
-                    allowed_ranks = [4, 5, 6, 7] if player_color == 'white' else [0, 1, 2, 3]
+                if room.variant == 'bataille' and not room.bataille_ready[active_color]:
+                    allowed_ranks = [4, 5, 6, 7] if active_color == 'white' else [0, 1, 2, 3]
                     new_board = message.get('board')
                     new_bench = message.get('bench')
                     if isinstance(new_board, list) and len(new_board) == 8 and isinstance(new_bench, list):
@@ -625,45 +1088,98 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                             if isinstance(new_board[r], list) and len(new_board[r]) == 8:
                                 for c in range(8):
                                     val = new_board[r][c]
-                                    if val == '' or (player_color == 'white' and val.isupper()) or (player_color == 'black' and val.islower()):
+                                    if val == '' or (active_color == 'white' and val.isupper()) or (active_color == 'black' and val.islower()):
                                         room.board[r][c] = val
-                        room.bataille_bench[player_color] = [p for p in new_bench if (player_color == 'white' and p.isupper()) or (player_color == 'black' and p.islower())]
+                        room.bataille_bench[active_color] = [p for p in new_bench if (active_color == 'white' and p.isupper()) or (active_color == 'black' and p.islower())]
                         await broadcast_state(room)
                     
             elif msg_type == 'bataille_ready':
-                if room.variant == 'bataille' and not room.bataille_ready[player_color]:
-                    if len(room.bataille_bench[player_color]) == 0:
-                        king_char = 'K' if player_color == 'white' else 'k'
-                        allowed_ranks = range(4, 8) if player_color == 'white' else range(0, 4)
+                if room.variant == 'bataille' and not room.bataille_ready[active_color]:
+                    if len(room.bataille_bench[active_color]) == 0:
+                        king_char = 'K' if active_color == 'white' else 'k'
+                        allowed_ranks = range(4, 8) if active_color == 'white' else range(0, 4)
                         has_king = any(room.board[r][c] == king_char for r in allowed_ranks for c in range(8))
                         if has_king:
-                            room.bataille_ready[player_color] = True
+                            room.bataille_ready[active_color] = True
+                            if room.setup_completed() and not room.history:
+                                room.record_history_snapshot()
                             room.update_legal_moves()
+                            maybe_start_countdown(room)
                             await broadcast_state(room)
 
             elif msg_type == 'resign':
                 if room.status in ["playing", "awaiting_promotion"]:
                     room.status = "game_over"
-                    room.winner = 'black' if player_color == 'white' else 'white'
+                    room.winner = 'black' if active_color == 'white' else 'white'
+                    room.win_reason = 'resign'
                     room.legal_moves = {}
                     await broadcast_state(room)
 
     except WebSocketDisconnect:
-        if room.players.get(player_color) == websocket:
-            room.players.pop(player_color, None)
+        disc_color = next((c for c, s in room.players.items() if s is websocket), player_color)
+        if room.players.get(disc_color) == websocket:
+            room.players.pop(disc_color, None)
+        if room.leader_ws is websocket:
+            room.leader_ws = next(iter(room.players.values()), None)
+        if room.in_lobby:
+            room.leader_launched = False
+            room.guest_ready = False
+        if room.players:
+            await broadcast_state(room)
 
 async def broadcast_state(room):
+    countdown_val = room.countdown_seconds if room.is_in_countdown() else 0
+    rematch_list = sorted(room.rematch_requests)
+    lobby_cfg = {
+        'variant': room.variant,
+        'clock': room.clock_seconds or 0,
+        'leader_color': room.leader_color_choice,
+    }
+
+    if room.in_lobby:
+        for color, ws in list(room.players.items()):
+            try:
+                state = {
+                    'type': 'state_update',
+                    'in_lobby': True,
+                    'is_leader': room.is_leader(ws),
+                    'players_count': len(room.players),
+                    'assigned_color': color,
+                    'variant': room.variant,
+                    'lobby_config': lobby_cfg,
+                    'leader_launched': room.leader_launched,
+                    'guest_ready': room.guest_ready,
+                    'rematch_chooser': None,
+                    'status': 'lobby',
+                    'winner': None,
+                    'turn': None,
+                    'countdown': 0,
+                    'rematch_requests': [],
+                }
+                await ws.send_text(json.dumps(state))
+            except Exception:
+                pass
+        return
+
     if room.variant == 'clash_chess' and room.clash_engine:
         for color, ws in list(room.players.items()):
             try:
                 state = {
                     'type': 'state_update',
+                    'in_lobby': False,
+                    'is_leader': room.is_leader(ws),
+                    'lobby_config': lobby_cfg,
+                    'leader_launched': room.leader_launched,
+                    'guest_ready': room.guest_ready,
+                    'rematch_chooser': room.rematch_chooser,
                     'players_count': len(room.players),
                     'assigned_color': color,
                     'variant': 'clash_chess',
                     'status': room.clash_engine.status,
                     'winner': room.clash_engine.winner,
                     'turn': None,
+                    'countdown': countdown_val,
+                    'rematch_requests': rematch_list,
                     'clash': room.clash_engine.get_state_for_player(color),
                 }
                 await ws.send_text(json.dumps(state))
@@ -674,9 +1190,23 @@ async def broadcast_state(room):
     for color, ws in list(room.players.items()):
         try:
             board_to_send, vision_map = room.get_masked_board(color)
+            visible_last_move = room.last_move
+            if room.variant == 'fog' and room.status != 'game_over' and room.last_move and vision_map:
+                lm_to = room.last_move.get('to')
+                lm_from = room.last_move.get('from')
+                to_vis = bool(lm_to and vision_map[lm_to[0]][lm_to[1]])
+                from_vis = bool(isinstance(lm_from, list) and vision_map[lm_from[0]][lm_from[1]])
+                if not (to_vis or from_vis):
+                    visible_last_move = None
 
             state = {
                 'type': 'state_update',
+                'in_lobby': False,
+                'is_leader': room.is_leader(ws),
+                'lobby_config': lobby_cfg,
+                'leader_launched': room.leader_launched,
+                'guest_ready': room.guest_ready,
+                'rematch_chooser': room.rematch_chooser,
                 'players_count': len(room.players),
                 'assigned_color': color,
                 'board': board_to_send,
@@ -686,11 +1216,19 @@ async def broadcast_state(room):
                 'pockets': room.pockets,
                 'bataille_ready': room.bataille_ready,
                 'bataille_bench': room.bataille_bench[color] if room.variant == 'bataille' else [],
-                'legal_moves': room.legal_moves if room.turn == color else {},
+                'legal_moves': room.legal_moves if (room.turn == color and not countdown_val) else {},
                 'status': room.status,
                 'winner': room.winner,
+                'win_reason': room.win_reason,
                 'hq_chosen': room.hidden_queen[color] is not None if room.variant == 'hidden_queen' else True,
-                'my_hidden_queen': room.hidden_queen[color] if room.variant == 'hidden_queen' else None
+                'my_hidden_queen': room.hidden_queen[color] if room.variant == 'hidden_queen' else None,
+                'last_move': visible_last_move,
+                'in_check': room.in_check,
+                'clocks': room.clocks,
+                'clock_active_turn': room.turn if room.is_clock_active() else None,
+                'countdown': countdown_val,
+                'rematch_requests': rematch_list,
+                'history': room.history if room.status == 'game_over' else None,
             }
                         
             await ws.send_text(json.dumps(state))
@@ -698,17 +1236,28 @@ async def broadcast_state(room):
             pass
 
 @app.post("/create_room")
-async def create_room(variant: str = 'classic', color: str = 'random'):
+async def create_room(variant: str = 'classic', color: str = 'random', clock: int = 0, lobby: bool = True):
     room_id = str(uuid.uuid4())[:8]
     if color in ('white', 'black'):
         host_color = color
     else:
         host_color = random.choice(['white', 'black'])
-    rooms[room_id] = GameRoom(room_id, variant, host_color=host_color)
+    clock_seconds = clock if clock in (180, 300) else 0
+    leader_choice = color if color in ('white', 'black', 'random') else 'random'
+    rooms[room_id] = GameRoom(
+        room_id,
+        variant,
+        host_color=host_color,
+        clock_seconds=clock_seconds,
+        in_lobby=lobby,
+        leader_color_choice=leader_choice,
+    )
     return {
         "room_id": room_id,
         "host_color": host_color,
         "guest_color": rooms[room_id].guest_color,
+        "clock": rooms[room_id].clock_seconds or 0,
+        "in_lobby": rooms[room_id].in_lobby,
     }
 
 @app.get("/room_info/{room_id}")
