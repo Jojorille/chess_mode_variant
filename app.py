@@ -5,6 +5,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 import uvicorn
 from clash_chess import ClashChessEngine, TICK_INTERVAL
+from bataille_formations import get_random_formation, apply_formation_to_board
+from bataille_bot import get_bataille_bot
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -317,7 +319,7 @@ class ChessEngine:
         return vision
 
 class GameRoom:
-    def __init__(self, room_id, variant, host_color='white', clock_seconds=0, in_lobby=False, leader_color_choice='random'):
+    def __init__(self, room_id, variant, host_color='white', clock_seconds=0, in_lobby=False, leader_color_choice='random', is_bot_game=False):
         self.room_id = room_id
         self.variant = variant if variant in VALID_VARIANTS else 'classic'
         self.host_color = host_color if host_color in ('white', 'black') else 'white'
@@ -325,6 +327,8 @@ class GameRoom:
         self.clock_seconds = clock_seconds if (self.variant != 'clash_chess' and clock_seconds in (180, 300)) else None
         self.players = {}
         self.in_lobby = in_lobby
+        self.is_bot_game = bool(is_bot_game and self.variant == 'bataille')
+        self.bot_color = self.guest_color if self.is_bot_game else None
         self.leader_ws = None
         self.leader_color_choice = leader_color_choice if leader_color_choice in ('white', 'black', 'random') else 'random'
         self.leader_launched = False
@@ -333,19 +337,31 @@ class GameRoom:
         self.clash_task = None
         self.clock_task = None
         self.countdown_task = None
+        self.bot_task = None
         self.reset_state()
 
     def is_leader(self, ws):
         return ws is not None and ws is self.leader_ws
 
     def cancel_tasks(self):
-        for task_attr in ('clash_task', 'clock_task', 'countdown_task'):
+        for task_attr in ('clash_task', 'clock_task', 'countdown_task', 'bot_task'):
             t = getattr(self, task_attr, None)
             if t and not t.done():
                 t.cancel()
             setattr(self, task_attr, None)
 
     def assign_colors_for_choice(self, chooser_ws, choice):
+        if self.is_bot_game:
+            resolved = choice if choice in ('white', 'black') else random.choice(['white', 'black'])
+            opp_color = 'black' if resolved == 'white' else 'white'
+            ws = chooser_ws or next(iter(self.players.values()), None)
+            if ws is not None:
+                self.players = {resolved: ws}
+            self.host_color = resolved
+            self.guest_color = opp_color
+            self.bot_color = opp_color
+            return
+
         other_ws = next((s for s in self.players.values() if s is not chooser_ws), None)
         if chooser_ws is None and len(self.players) < 2:
             return
@@ -423,6 +439,8 @@ class GameRoom:
         self.clash_engine = ClashChessEngine() if self.variant == 'clash_chess' else None
 
         self.board = self.init_board(self.variant)
+        if self.is_bot_game:
+            self._deploy_bot_formation()
         self.castling_rights = self._init_castling_rights()
         self.legal_moves = {}
         self.status = "waiting" if self.variant == 'clash_chess' else "playing"
@@ -437,6 +455,15 @@ class GameRoom:
 
         if self.setup_completed() and self.variant != 'clash_chess':
             self.record_history_snapshot()
+
+    def _deploy_bot_formation(self):
+        """Deploy one of the 10 strategic formations for the bot side."""
+        if not self.bot_color or self.variant != 'bataille':
+            return
+        formation = get_random_formation(self.bot_color)
+        apply_formation_to_board(self.board, self.bot_color, formation)
+        self.bataille_bench[self.bot_color] = []
+        self.bataille_ready[self.bot_color] = True
 
     def _init_castling_rights(self):
         if self.variant not in ('classic', 'clubhouse', 'chess960', 'fog', 'hidden_queen'):
@@ -491,7 +518,7 @@ class GameRoom:
             and self.status in ('playing', 'awaiting_promotion')
             and self.setup_completed()
             and not self.is_in_countdown()
-            and len(self.players) >= 2
+            and (self.is_bot_game or len(self.players) >= 2)
         )
 
     def sync_active_clock(self):
@@ -758,6 +785,7 @@ async def run_countdown(room: GameRoom):
             if room.is_clock_active() and (room.clock_task is None or room.clock_task.done()):
                 room.clock_task = asyncio.create_task(run_clock_loop(room))
         await broadcast_state(room)
+        schedule_bot_move(room)
     except asyncio.CancelledError:
         pass
     finally:
@@ -766,12 +794,13 @@ async def run_countdown(room: GameRoom):
 
 
 def maybe_start_countdown(room: GameRoom):
-    """Start the 3-2-1 countdown once both players are connected and setup is done."""
+    """Start the 3-2-1 countdown once players are connected and setup is done."""
     if room.in_lobby:
         return
     if room.countdown_started:
         return
-    if len(room.players) < 2:
+    min_players = 1 if room.is_bot_game else 2
+    if len(room.players) < min_players:
         return
     if not room.setup_completed():
         return
@@ -782,6 +811,100 @@ def maybe_start_countdown(room: GameRoom):
     room.countdown_seconds = 3
     if room.countdown_task is None or room.countdown_task.done():
         room.countdown_task = asyncio.create_task(run_countdown(room))
+
+
+def apply_bot_move_to_room(room: GameRoom) -> bool:
+    """Compute and apply one Bataille Bot (~1200 Elo) move onto the room."""
+    if not room.is_bot_game or room.status != 'playing' or room.turn != room.bot_color:
+        return False
+    flat_moves = [m for lst in room.legal_moves.values() for m in lst]
+    if not flat_moves:
+        room.update_legal_moves()
+        return False
+
+    bot = get_bataille_bot()
+    chosen_move, promo_piece = bot.choose_move(
+        room.board,
+        room.bot_color,
+        room.en_passant_target,
+        legal_moves=flat_moves,
+    )
+    if not chosen_move:
+        return False
+
+    sr, sc = chosen_move['from']
+    tr, tc = chosen_move['to']
+    moving_piece = room.board[sr][sc]
+    target_piece = room.board[tr][tc]
+
+    if target_piece:
+        room.pockets[room.bot_color].append(target_piece.upper() if room.bot_color == 'white' else target_piece.lower())
+        if target_piece.lower() == 'k':
+            room.status = 'game_over'
+            room.winner = room.bot_color
+    elif chosen_move.get('is_ep'):
+        ep_piece = room.board[sr][tc]
+        room.pockets[room.bot_color].append(ep_piece.upper() if room.bot_color == 'white' else ep_piece.lower())
+        room.board[sr][tc] = ''
+
+    room.board[tr][tc] = moving_piece
+    room.board[sr][sc] = ''
+
+    if moving_piece.lower() == 'p' and (tr == 0 or tr == 7):
+        room.board[tr][tc] = promo_piece.upper() if room.bot_color == 'white' else promo_piece.lower()
+
+    if moving_piece.lower() == 'p' and abs(tr - sr) == 2:
+        room.en_passant_target = [(sr + tr) // 2, sc]
+    else:
+        room.en_passant_target = None
+
+    room.last_move = {'from': [sr, sc], 'to': [tr, tc]}
+    if room.status != 'game_over':
+        room.turn = 'black' if room.turn == 'white' else 'white'
+        room.last_turn_timestamp = time.monotonic()
+    room.record_history_snapshot()
+    room.update_legal_moves()
+    return True
+
+
+async def run_bot_turn(room: GameRoom):
+    """Execute the bot's move asynchronously with a brief visual delay."""
+    try:
+        await asyncio.sleep(0.25)
+        if (
+            not room.is_bot_game
+            or room.in_lobby
+            or room.status != 'playing'
+            or not room.setup_completed()
+            or room.is_in_countdown()
+            or room.turn != room.bot_color
+        ):
+            return
+        if room.sync_active_clock():
+            await broadcast_state(room)
+            return
+        if apply_bot_move_to_room(room):
+            await broadcast_state(room)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if room.bot_task is asyncio.current_task():
+            room.bot_task = None
+
+
+def schedule_bot_move(room: GameRoom):
+    """Trigger the bot move loop if it is currently the bot's turn."""
+    if (
+        not room.is_bot_game
+        or room.in_lobby
+        or room.status != 'playing'
+        or not room.setup_completed()
+        or room.is_in_countdown()
+        or room.turn != room.bot_color
+    ):
+        return
+    if room.bot_task is None or room.bot_task.done():
+        room.bot_task = asyncio.create_task(run_bot_turn(room))
 
 
 @app.websocket("/ws/{room_id}/{player_color}")
@@ -812,6 +935,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
     room.update_legal_moves()
     maybe_start_countdown(room)
     await broadcast_state(room)
+    schedule_bot_move(room)
 
     try:
         while True:
@@ -869,6 +993,11 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
             if msg_type == 'request_rematch':
                 cur_status = room.clash_engine.status if (room.variant == 'clash_chess' and room.clash_engine) else room.status
                 if not room.in_lobby and cur_status == 'game_over' and active_color in ('white', 'black'):
+                    if room.is_bot_game:
+                        room.start_rematch_with_choice(websocket, room.leader_color_choice)
+                        maybe_start_countdown(room)
+                        await broadcast_state(room)
+                        continue
                     room.rematch_requests.add(active_color)
                     if len(room.rematch_requests) >= 2 and 'white' in room.players and 'black' in room.players:
                         cur_winner = room.clash_engine.winner if (room.variant == 'clash_chess' and room.clash_engine) else room.winner
@@ -1043,6 +1172,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                             
                     room.update_legal_moves()
                     await broadcast_state(room)
+                    schedule_bot_move(room)
                     
             elif msg_type == 'promote':
                 if room.status == "awaiting_promotion" and room.promotion_pending and room.promotion_pending['color'] == active_color:
@@ -1061,6 +1191,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                     room.record_history_snapshot()
                     room.update_legal_moves()
                     await broadcast_state(room)
+                    schedule_bot_move(room)
                     
             elif msg_type == 'hidden_queen_setup':
                 if room.variant == 'hidden_queen' and not room.hidden_queen[active_color]:
@@ -1202,12 +1333,13 @@ async def broadcast_state(room):
             state = {
                 'type': 'state_update',
                 'in_lobby': False,
+                'is_bot_game': room.is_bot_game,
                 'is_leader': room.is_leader(ws),
                 'lobby_config': lobby_cfg,
                 'leader_launched': room.leader_launched,
                 'guest_ready': room.guest_ready,
                 'rematch_chooser': room.rematch_chooser,
-                'players_count': len(room.players),
+                'players_count': 2 if room.is_bot_game else len(room.players),
                 'assigned_color': color,
                 'board': board_to_send,
                 'vision_map': vision_map,
@@ -1236,7 +1368,7 @@ async def broadcast_state(room):
             pass
 
 @app.post("/create_room")
-async def create_room(variant: str = 'classic', color: str = 'random', clock: int = 0, lobby: bool = True):
+async def create_room(variant: str = 'classic', color: str = 'random', clock: int = 0, lobby: bool = True, bot: bool = False):
     room_id = str(uuid.uuid4())[:8]
     if color in ('white', 'black'):
         host_color = color
@@ -1244,13 +1376,16 @@ async def create_room(variant: str = 'classic', color: str = 'random', clock: in
         host_color = random.choice(['white', 'black'])
     clock_seconds = clock if clock in (180, 300) else 0
     leader_choice = color if color in ('white', 'black', 'random') else 'random'
+    is_bot_game = bool(bot and variant == 'bataille')
+    effective_lobby = False if is_bot_game else lobby
     rooms[room_id] = GameRoom(
         room_id,
         variant,
         host_color=host_color,
         clock_seconds=clock_seconds,
-        in_lobby=lobby,
+        in_lobby=effective_lobby,
         leader_color_choice=leader_choice,
+        is_bot_game=is_bot_game,
     )
     return {
         "room_id": room_id,
@@ -1258,6 +1393,7 @@ async def create_room(variant: str = 'classic', color: str = 'random', clock: in
         "guest_color": rooms[room_id].guest_color,
         "clock": rooms[room_id].clock_seconds or 0,
         "in_lobby": rooms[room_id].in_lobby,
+        "is_bot_game": rooms[room_id].is_bot_game,
     }
 
 @app.get("/room_info/{room_id}")
@@ -1288,6 +1424,10 @@ async def serve_js():
 @app.get("/icone_site.png")
 async def serve_favicon():
     return FileResponse(BASE_DIR / "icone_site.png", media_type="image/png")
+
+@app.get("/fond_img_bn.png")
+async def serve_background():
+    return FileResponse(BASE_DIR / "fond_img_bn.png", media_type="image/png")
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))

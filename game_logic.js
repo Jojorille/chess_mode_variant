@@ -109,8 +109,8 @@ let demoCurrentStep = 0;
 const UI_ICONS = {
     home: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/></svg>`,
     refresh: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
-    clipboard: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="4" width="12" height="16" rx="2"/><path d="M16 4V2.5a.5.5 0 0 0-.5-.5h-7a.5.5 0 0 0-.5.5V4"/><path d="M8 8H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/></svg>`,
-    crown: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4z"/><line x1="3" y1="21" x2="21" y2="21"/></svg>`,
+    clipboard: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    crown: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 17.5 2.5 7.5l5.2 4.2L12 5.5l4.3 6.2 5.2-4.2-1 10H3.5Z"/><path d="M4.5 20.5h15"/></svg>`,
     hourglass: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12"/><path d="M6 22h12"/><path d="M7 2c0 5 5 6 5 10s-5 5-5 10"/><path d="M17 2c0 5-5 6-5 10s5 5 5 10"/></svg>`,
     soundOn: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
     soundOff: `<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`
@@ -408,6 +408,18 @@ function renderDemoStep(variant) {
     });
 }
 
+function syncCreateButtonLabel() {
+    const createBtn = document.getElementById('create-game-btn');
+    const variant = document.getElementById('variant-select')?.value;
+    const oppMode = document.getElementById('bataille-opponent-select')?.value;
+    if (!createBtn) return;
+    if (variant === 'bataille' && oppMode === 'bot_1200') {
+        createBtn.innerText = 'Jouer contre le Bot';
+    } else {
+        createBtn.innerText = 'Créer un salon';
+    }
+}
+
 function updateLobbyDemo(variant) {
     if (demoLoopIntervalId) {
         clearInterval(demoLoopIntervalId);
@@ -416,9 +428,14 @@ function updateLobbyDemo(variant) {
     const visualEl = document.getElementById('variant-demo-visual');
     const descEl = document.getElementById('variant-desc-text');
     const clockWrapper = document.getElementById('clock-select-wrapper');
+    const batailleWrapper = document.getElementById('bataille-mode-wrapper');
     if (clockWrapper) {
         clockWrapper.classList.toggle('hidden', variant === 'clash_chess');
     }
+    if (batailleWrapper) {
+        batailleWrapper.classList.toggle('hidden', variant !== 'bataille');
+    }
+    syncCreateButtonLabel();
     if (!visualEl || !descEl) return;
 
     if (VARIANT_DEMOS[variant]) {
@@ -449,6 +466,10 @@ function initUI() {
         updateLobbyDemo(variantSelect.value);
         variantSelect.addEventListener('change', (e) => updateLobbyDemo(e.target.value));
     }
+    const batailleOpponentSelect = document.getElementById('bataille-opponent-select');
+    if (batailleOpponentSelect) {
+        batailleOpponentSelect.addEventListener('change', syncCreateButtonLabel);
+    }
 
     ['sound-toggle-header-btn', 'sound-toggle-lobby-btn', 'sound-toggle-btn'].forEach(id => {
         const btn = document.getElementById(id);
@@ -459,9 +480,10 @@ function initUI() {
         const variant = document.getElementById('variant-select').value;
         const chosenColor = document.getElementById('color-select').value;
         const clockVal = variant === 'clash_chess' ? '0' : (document.getElementById('clock-select')?.value || '0');
+        const isBot = variant === 'bataille' && document.getElementById('bataille-opponent-select')?.value === 'bot_1200';
         try {
             const response = await fetch(
-                `${API_URL}/create_room?variant=${encodeURIComponent(variant)}&color=${encodeURIComponent(chosenColor)}&clock=${encodeURIComponent(clockVal)}&lobby=true`,
+                `${API_URL}/create_room?variant=${encodeURIComponent(variant)}&color=${encodeURIComponent(chosenColor)}&clock=${encodeURIComponent(clockVal)}&lobby=${isBot ? 'false' : 'true'}&bot=${isBot ? 'true' : 'false'}`,
                 { method: 'POST' }
             );
             const data = await response.json();
@@ -779,7 +801,7 @@ function updateRematchUI(state) {
         return;
     }
 
-    returnLobbyBtn.classList.toggle('hidden', !state.is_leader);
+    returnLobbyBtn.classList.toggle('hidden', !state.is_leader || Boolean(state.is_bot_game));
 
     if (state.rematch_chooser) {
         rematchBtn.classList.add('hidden');
@@ -984,7 +1006,9 @@ function updateStatus() {
     }
     
     const myTurn = current_state.turn === player_color;
-    let msg = myTurn ? "C'est à vous de jouer" : "Tour de l'adversaire";
+    let msg = myTurn
+        ? "C'est à vous de jouer"
+        : (current_state.is_bot_game ? "Réflexion du Bot (1200 Elo)..." : "Tour de l'adversaire");
     
     if (current_state.variant === 'bataille') {
         if (!current_state.bataille_ready[player_color]) msg = "Phase de placement !";

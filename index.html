@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Minimalist Chess Engine</title>
     <link rel="icon" type="image/png" href="icone_site.png">
     <link rel="shortcut icon" type="image/png" href="icone_site.png">
@@ -29,6 +29,13 @@
                     <option value="bataille">Bataille Chess</option>
                     <option value="clash_chess">Clash Chess (Temps Réel)</option>
                 </select>
+                <div id="bataille-mode-wrapper" class="hidden">
+                    <label for="bataille-opponent-select" class="menu-label">Adversaire :</label>
+                    <select id="bataille-opponent-select">
+                        <option value="human" selected>Multijoueur (Salon)</option>
+                        <option value="bot_1200">Solo vs Bot (Amateur ~1200 Elo)</option>
+                    </select>
+                </div>
                 <div id="color-select-wrapper">
                     <label for="color-select" class="menu-label">Votre camp :</label>
                     <select id="color-select">
@@ -73,14 +80,14 @@
                 </button>
             </div>
             <div id="lobby-role-badge" class="lobby-role-badge">
-                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4z"/><line x1="3" y1="21" x2="21" y2="21"/></svg>
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 17.5 2.5 7.5l5.2 4.2L12 5.5l4.3 6.2 5.2-4.2-1 10H3.5Z"/><path d="M4.5 20.5h15"/></svg>
                 <span>Vous êtes le Leader</span>
             </div>
 
             <div class="lobby-share-row">
                 <input type="text" id="lobby-share-link" readonly>
                 <button id="lobby-copy-link-btn" class="btn-with-icon" type="button">
-                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="4" width="12" height="16" rx="2"/><path d="M16 4V2.5a.5.5 0 0 0-.5-.5h-7a.5.5 0 0 0-.5.5V4"/><path d="M8 8H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/></svg>
+                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                     <span>Copier</span>
                 </button>
             </div>
