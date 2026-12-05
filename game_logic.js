@@ -408,12 +408,14 @@ function renderDemoStep(variant) {
     });
 }
 
+const BOT_SUPPORTED_VARIANTS = ['bataille', 'hidden_queen'];
+
 function syncCreateButtonLabel() {
     const createBtn = document.getElementById('create-game-btn');
     const variant = document.getElementById('variant-select')?.value;
     const oppMode = document.getElementById('bataille-opponent-select')?.value;
     if (!createBtn) return;
-    if (variant === 'bataille' && oppMode === 'bot_1200') {
+    if (BOT_SUPPORTED_VARIANTS.includes(variant) && oppMode === 'bot_1200') {
         createBtn.innerText = 'Jouer contre le Bot';
     } else {
         createBtn.innerText = 'Créer un salon';
@@ -433,7 +435,7 @@ function updateLobbyDemo(variant) {
         clockWrapper.classList.toggle('hidden', variant === 'clash_chess');
     }
     if (batailleWrapper) {
-        batailleWrapper.classList.toggle('hidden', variant !== 'bataille');
+        batailleWrapper.classList.toggle('hidden', !BOT_SUPPORTED_VARIANTS.includes(variant));
     }
     syncCreateButtonLabel();
     if (!visualEl || !descEl) return;
@@ -480,7 +482,7 @@ function initUI() {
         const variant = document.getElementById('variant-select').value;
         const chosenColor = document.getElementById('color-select').value;
         const clockVal = variant === 'clash_chess' ? '0' : (document.getElementById('clock-select')?.value || '0');
-        const isBot = variant === 'bataille' && document.getElementById('bataille-opponent-select')?.value === 'bot_1200';
+        const isBot = BOT_SUPPORTED_VARIANTS.includes(variant) && document.getElementById('bataille-opponent-select')?.value === 'bot_1200';
         try {
             const response = await fetch(
                 `${API_URL}/create_room?variant=${encodeURIComponent(variant)}&color=${encodeURIComponent(chosenColor)}&clock=${encodeURIComponent(clockVal)}&lobby=${isBot ? 'false' : 'true'}&bot=${isBot ? 'true' : 'false'}`,
