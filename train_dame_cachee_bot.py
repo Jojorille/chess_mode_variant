@@ -19,6 +19,8 @@ from typing import Dict, List, Optional, Tuple
 
 from dame_cachee_bot import (
     DEFAULT_MODEL_PATH,
+    EARLY_REVEAL_PENALTY,
+    EARLY_REVEAL_PLY_LIMIT,
     HIDDEN1_DIM,
     HIDDEN2_DIM,
     HIDDEN_QUEEN_SELF_VALUE,
@@ -192,6 +194,7 @@ class FastHQSelfPlayAgent:
         legal_moves: List[dict],
         temperature: float = 0.35,
         epsilon: float = 0.06,
+        ply_count: int = 0,
     ) -> Tuple[dict, float]:
         """Fast 1-ply observed-state move selection for high-speed self-play."""
         if len(legal_moves) == 1:
@@ -247,6 +250,9 @@ class FastHQSelfPlayAgent:
 
             if is_in_check_hq(work_board, opp, hq_work.get(turn)):
                 val += 0.25
+
+            if m.get("hq_reveal") and not own_hq_revealed and ply_count < EARLY_REVEAL_PLY_LIMIT:
+                val -= EARLY_REVEAL_PENALTY
 
             undo_move_hq(work_board, undo, hq_work, rev_work, cr_work)
             scored.append((val, m))
@@ -357,6 +363,7 @@ def simulate_headless_game(
             opp_belief_grid,
             castling_rights,
             legal,
+            ply_count=plies,
         )
 
         v_est = math.tanh(eval_white_est / 6.0)

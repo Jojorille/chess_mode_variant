@@ -206,6 +206,100 @@ class TestDameCacheeBotAndSelfPlay(unittest.TestCase):
         self.assertLessEqual(moves_cnt, 60)
         self.assertGreater(len(samples), 0)
 
+    def test_early_reveal_penalty_prevents_pointless_reveal(self):
+        """In the first 14 half-turns, bot keeps Hidden Queen disguised unless huge tactical payoff."""
+        board = create_initial_hq_board()
+        # Advance bot's e7 pawn to e5 (row 3, col 4) so it has many queen-like moves available
+        board[1][4] = ""
+        board[3][4] = "p"
+        tracker = OpponentHQBeliefTracker("black")
+        tracker.sync_with_observed_board(board, opp_hq_revealed=False)
+
+        mv, _ = self.bot.choose_move(
+            observed_board=board,
+            bot_color="black",
+            own_hidden_queen=[3, 4],
+            own_hq_revealed=False,
+            opp_hq_revealed=False,
+            opp_belief_grid=tracker.to_grid(),
+            deterministic=True,
+            ply_count=2,
+        )
+        self.assertIsNotNone(mv)
+        self.assertFalse(mv.get("hq_reveal", False), "Bot must not reveal Hidden Queen early without major gain")
+
+    def test_strict_sub_second_cap_in_open_middlegame(self):
+        """Even in a complex open middlegame (turn 15+), choose_move finishes strictly under 1.0s."""
+        board = [[""] * 8 for _ in range(8)]
+        board[7][6] = "K"
+        board[0][6] = "k"
+        board[6][5] = "P"
+        board[6][6] = "P"
+        board[6][7] = "P"
+        board[1][5] = "p"
+        board[1][6] = "p"
+        board[1][7] = "p"
+        board[4][3] = "Q"
+        board[3][2] = "R"
+        board[5][2] = "B"
+        board[4][5] = "N"
+        board[2][3] = "p"  # Bot's unrevealed HQ
+        board[2][5] = "n"
+        board[1][3] = "r"
+        board[2][2] = "b"
+        tracker = OpponentHQBeliefTracker("black")
+        tracker.sync_with_observed_board(board, opp_hq_revealed=False)
+
+        t0 = time.perf_counter()
+        mv, _ = self.bot.choose_move(
+            observed_board=board,
+            bot_color="black",
+            own_hidden_queen=[2, 3],
+            own_hq_revealed=False,
+            opp_hq_revealed=False,
+            opp_belief_grid=tracker.to_grid(),
+            max_time_ms=800.0,
+            deterministic=True,
+            ply_count=30,
+        )
+        elapsed = time.perf_counter() - t0
+        self.assertIsNotNone(mv)
+        self.assertLess(elapsed, 1.0, f"Open middlegame took {elapsed:.3f}s (>= 1.0s)")
+
+    def test_captured_hidden_queen_stays_lost_and_locked(self):
+        """Capturing an unrevealed HQ pawn permanently removes it without re-opening setup."""
+        resp = asyncio.run(create_room(variant="hidden_queen", color="white", clock=0, lobby=True, bot=True))
+        room_id = resp["room_id"]
+        room = rooms[room_id]
+        try:
+            room.hidden_queen["white"] = [6, 4]
+            room.hidden_queen["black"] = [1, 3]
+            room.hq_setup_locked = True
+            # Place a white rook capturing black's unrevealed HQ pawn at [1, 3]
+            room.board[1][3] = "p"
+            room.board[4][3] = "R"
+            room.turn = "white"
+            room.update_legal_moves()
+
+            # Simulate white rook capturing [1, 3]
+            room.board[1][3] = "R"
+            room.board[4][3] = ""
+            if not room.hidden_queen_revealed["black"]:
+                room.hq_captured["black"] = True
+                room.hq_captured_notice = "La Dame cachée des Noirs a été capturée !"
+            room.hidden_queen["black"] = None
+            room.hidden_queen_revealed["black"] = True
+            room.turn = "black"
+            room.update_legal_moves()
+
+            self.assertTrue(room.hq_setup_locked)
+            self.assertTrue(room.setup_completed())
+            self.assertTrue(room.hq_captured["black"])
+            self.assertIn("capturée", room.hq_captured_notice)
+            self.assertGreater(len(room.legal_moves), 0, "Black must still have legal moves after losing unrevealed HQ")
+        finally:
+            rooms.pop(room_id, None)
+
 
 if __name__ == "__main__":
     unittest.main()

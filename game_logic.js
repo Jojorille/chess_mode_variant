@@ -551,6 +551,11 @@ function initUI() {
         }
     });
 
+    const homeBtn = document.getElementById('home-btn');
+    if (homeBtn) {
+        homeBtn.addEventListener('click', leaveSession);
+    }
+
     document.querySelectorAll('.rematch-color-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const chosenColor = e.currentTarget.dataset.rematchColor;
@@ -785,6 +790,7 @@ function updateCountdownUI(state) {
 function updateRematchUI(state) {
     const rematchBtn = document.getElementById('rematch-btn');
     const returnLobbyBtn = document.getElementById('return-lobby-btn');
+    const homeBtn = document.getElementById('home-btn');
     const resignBtn = document.getElementById('resign-btn');
     const rematchStatus = document.getElementById('rematch-status');
     const colorModal = document.getElementById('rematch-color-modal');
@@ -792,6 +798,9 @@ function updateRematchUI(state) {
 
     const isGameOver = Boolean(state && state.status === 'game_over');
     resignBtn.classList.toggle('hidden', !state || isGameOver || Boolean(state.in_lobby));
+    if (homeBtn) {
+        homeBtn.classList.toggle('hidden', !state || !state.is_bot_game || Boolean(state.in_lobby));
+    }
 
     if (!state || !isGameOver) {
         rematchBtn.classList.add('hidden');
@@ -972,6 +981,7 @@ function updateStatus() {
         }
         document.getElementById('status-message').innerText = "Partie terminée";
         document.getElementById('promotion-modal').classList.add('hidden');
+        document.getElementById('hidden-queen-overlay').classList.add('hidden');
         if (Array.isArray(current_state.history) && current_state.history.length > 0) {
             histBar.classList.remove('hidden');
             if (current_state.variant === 'fog') {
@@ -1021,6 +1031,19 @@ function updateStatus() {
         document.getElementById('hidden-queen-overlay').classList.remove('hidden');
     } else {
         document.getElementById('hidden-queen-overlay').classList.add('hidden');
+    }
+
+    const hqNoticeEl = document.getElementById('hq-capture-notice');
+    if (hqNoticeEl) {
+        if (current_state.variant === 'hidden_queen' && current_state.hq_captured_notice) {
+            hqNoticeEl.innerText = current_state.hq_captured_notice;
+            hqNoticeEl.classList.remove('hidden');
+        } else if (current_state.variant === 'hidden_queen' && current_state.hq_captured && current_state.hq_captured[player_color]) {
+            hqNoticeEl.innerText = "Votre Dame cachée a été capturée !";
+            hqNoticeEl.classList.remove('hidden');
+        } else {
+            hqNoticeEl.classList.add('hidden');
+        }
     }
     document.getElementById('status-message').innerText = msg;
 }

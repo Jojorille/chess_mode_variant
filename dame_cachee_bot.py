@@ -36,6 +36,8 @@ PIECE_VALUES = {
 
 # An unrevealed Hidden Queen pawn is worth nearly a Queen, plus stealth flexibility.
 HIDDEN_QUEEN_SELF_VALUE = 7.6
+EARLY_REVEAL_PLY_LIMIT = 14
+EARLY_REVEAL_PENALTY = 3.0
 
 # 768 (12x64 observed board) + 64 (own HQ) + 64 (opp HQ belief) + 11 scalars = 907
 INPUT_DIM = 907
@@ -998,6 +1000,7 @@ class DameCacheeBot:
         move: dict,
         own_hq: Optional[List[int]],
         opp_belief_grid: Optional[List[List[float]]],
+        ply_count: int = 0,
     ) -> float:
         sr, sc = move["from"]
         tr, tc = move["to"]
@@ -1016,11 +1019,35 @@ class DameCacheeBot:
             prio += 2.5
         if moving.lower() == "p" and (tr == 0 or tr == 7) and not move.get("hq_reveal"):
             prio += 80.0
-        if move.get("hq_reveal") and not target:
-            prio -= 1.2  # Prefer keeping Hidden Queen disguised unless tactical payoff justifies reveal
+        if move.get("hq_reveal"):
+            if ply_count < EARLY_REVEAL_PLY_LIMIT:
+                prio -= EARLY_REVEAL_PENALTY * 4.0
+            elif not target:
+                prio -= 1.2  # Prefer keeping Hidden Queen disguised unless tactical payoff justifies reveal
         if 2 <= tr <= 5 and 2 <= tc <= 5:
             prio += 0.5
         return prio
+
+    @staticmethod
+    def _top_opp_hq_hypotheses(
+        opp_belief_grid: Optional[List[List[float]]],
+        opp_hq_revealed: bool,
+        limit: int = 3,
+    ) -> List[Tuple[int, int, float]]:
+        """Return at most the top 2-3 most probable opponent HQ candidate squares."""
+        if opp_hq_revealed or opp_belief_grid is None:
+            return []
+        cands: List[Tuple[float, int, int]] = []
+        for r in range(8):
+            row = opp_belief_grid[r]
+            for c in range(8):
+                p = row[c]
+                if p > 1e-4:
+                    cands.append((p, r, c))
+        if not cands:
+            return []
+        cands.sort(reverse=True)
+        return [(r, c, p) for p, r, c in cands[:limit]]
 
     def choose_move(
         self,
@@ -1033,11 +1060,15 @@ class DameCacheeBot:
         en_passant_target: Optional[List[int]] = None,
         castling_rights: Optional[dict] = None,
         legal_moves: Optional[List[dict]] = None,
-        max_time_ms: float = 40.0,
+        max_time_ms: float = 800.0,
         deterministic: bool = False,
+        ply_count: int = 0,
     ) -> Tuple[Optional[dict], str]:
-        """Select a ~1200 Elo move using ONLY observed board state (zero-cheat)."""
+        """Select a ~1200 Elo move using iterative deepening capped strictly at <= 0.8s."""
         t_start = time.perf_counter()
+        capped_ms = min(float(max_time_ms), 800.0)
+        deadline = t_start + (capped_ms / 1000.0)
+
         if legal_moves is None:
             hq_state = {
                 "white": own_hidden_queen if bot_color == "white" else None,
@@ -1066,14 +1097,17 @@ class DameCacheeBot:
             opp: bool(opp_hq_revealed),
         }
         cr_work = _copy_castling_rights(castling_rights)
+        top_hypotheses = self._top_opp_hq_hypotheses(opp_belief_grid, opp_hq_revealed, limit=3)
 
         ordered = sorted(
             legal_moves,
-            key=lambda m: self._move_priority(work_board, m, own_hidden_queen, opp_belief_grid),
+            key=lambda m: self._move_priority(
+                work_board, m, own_hidden_queen, opp_belief_grid, ply_count=ply_count
+            ),
             reverse=True,
         )
 
-        # Quick 1-ply scoring + immediate mate / king-capture check
+        # Iterative Deepening Depth 1: fast static + immediate mate/king-capture + early-reveal penalty
         ply1_scored: List[Tuple[float, dict]] = []
         for m in ordered:
             new_ep, undo = apply_move_hq(work_board, m, bot_color, hq_work, rev_work, cr_work, "Q")
@@ -1081,7 +1115,6 @@ class DameCacheeBot:
                 undo_move_hq(work_board, undo, hq_work, rev_work, cr_work)
                 return m, "Q"
 
-            # Zero-cheat check detection on observed board
             opp_in_check = is_in_check_hq(work_board, opp, hq_work.get(bot_color))
             if opp_in_check:
                 opp_legal = get_legal_moves_hq(work_board, opp, hq_work, new_ep, cr_work)
@@ -1089,7 +1122,6 @@ class DameCacheeBot:
                     undo_move_hq(work_board, undo, hq_work, rev_work, cr_work)
                     return m, "Q"
 
-            # Adjust belief grid snapshot if our move captured a candidate enemy pawn
             tr, tc = m["to"]
             local_belief = opp_belief_grid
             if local_belief is not None and undo["captured"].lower() == "p" and local_belief[tr][tc] > 0.0:
@@ -1108,24 +1140,33 @@ class DameCacheeBot:
             )
             if opp_in_check:
                 static_val += 0.35
-            if m.get("hq_reveal") and not undo["captured"]:
-                static_val -= 0.25  # Mild preference to preserve secrecy unless tactically worth it
+            if m.get("hq_reveal"):
+                if not own_hq_revealed and ply_count < EARLY_REVEAL_PLY_LIMIT:
+                    static_val -= EARLY_REVEAL_PENALTY
+                elif not undo["captured"]:
+                    static_val -= 0.25
 
             ply1_scored.append((static_val, m))
             undo_move_hq(work_board, undo, hq_work, rev_work, cr_work)
+            if time.perf_counter() >= deadline and len(ply1_scored) >= 4:
+                break
 
         ply1_scored.sort(key=lambda item: item[0], reverse=True)
+
+        # If time budget is nearly exhausted after Depth 1, return Depth-1 best immediately
+        if time.perf_counter() >= deadline:
+            return ply1_scored[0][1], "Q"
+
         candidates = []
         for idx, item in enumerate(ply1_scored):
             if idx < 12 or item[1].get("is_capture"):
                 candidates.append(item)
 
+        # Iterative Deepening Depth 2: tactical replies + top 2-3 opponent HQ hypotheses
         scored_moves: List[Tuple[float, dict]] = []
-        deadline = t_start + (max_time_ms / 1000.0)
-
         for base_static, m in candidates:
             if scored_moves and time.perf_counter() >= deadline:
-                scored_moves.append((base_static - 0.5, m))
+                scored_moves.append((base_static - 0.35, m))
                 continue
 
             new_ep, undo = apply_move_hq(work_board, m, bot_color, hq_work, rev_work, cr_work, "Q")
@@ -1157,6 +1198,8 @@ class DameCacheeBot:
                     reverse=True,
                 )
                 for om in tactical_replies[:10]:
+                    if time.perf_counter() >= deadline:
+                        break
                     _, oundo = apply_move_hq(work_board, om, opp, hq_work, rev_work, cr_work, "Q")
                     if not is_in_check_hq(work_board, opp, hq_work.get(bot_color)):
                         if oundo["captured"].lower() == "k":
@@ -1170,6 +1213,8 @@ class DameCacheeBot:
                                 rev_work[bot_color],
                                 rev_work[opp],
                             )
+                            if m.get("hq_reveal") and not own_hq_revealed and ply_count < EARLY_REVEAL_PLY_LIMIT:
+                                reply_val -= EARLY_REVEAL_PENALTY
                             otr, otc = om["to"]
                             attacker_val = PIECE_VALUES.get(work_board[otr][otc].lower(), 0.0)
                             if attacker_val > 0.0 and is_square_attacked_hq(work_board, otr, otc, bot_color, hq_work.get(bot_color)):
@@ -1186,16 +1231,17 @@ class DameCacheeBot:
                 if not is_square_attacked_hq(work_board, tr, tc, bot_color, hq_work.get(bot_color)):
                     worst_for_us = min(worst_for_us, base_static - moved_val * 0.55)
 
-            # Extra caution if an opponent pawn with high HQ suspicion attacks our moved piece directly
-            if opp_belief_grid is not None and not opp_hq_revealed and moved_val >= 3.0:
+            # Simulate only the top 2-3 most probable opponent HQ hypotheses for ray threats
+            if top_hypotheses and moved_val >= 3.0:
                 opp_pawn = "p" if opp == "black" else "P"
-                opp_dr = 1 if opp == "black" else -1
-                for dc in (-1, 1):
-                    pr, pc = tr - opp_dr, tc - dc
-                    if 0 <= pr < 8 and 0 <= pc < 8 and work_board[pr][pc] == opp_pawn:
-                        prob = opp_belief_grid[pr][pc]
-                        if prob > 0.12:
-                            worst_for_us -= prob * moved_val * 0.25
+                for hr, hc, prob in top_hypotheses:
+                    if (hr, hc) == (tr, tc):
+                        continue
+                    if work_board[hr][hc] != opp_pawn:
+                        continue
+                    if is_square_attacked_hq(work_board, tr, tc, opp, [hr, hc]) and not is_square_attacked_hq(work_board, tr, tc, opp, None):
+                        if not is_square_attacked_hq(work_board, tr, tc, bot_color, hq_work.get(bot_color)):
+                            worst_for_us -= prob * moved_val * 0.35
 
             undo_move_hq(work_board, undo, hq_work, rev_work, cr_work)
             scored_moves.append((worst_for_us, m))

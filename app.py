@@ -431,6 +431,9 @@ class GameRoom:
 
         self.hidden_queen = {'white': None, 'black': None}
         self.hidden_queen_revealed = {'white': False, 'black': False}
+        self.hq_setup_locked = False
+        self.hq_captured = {'white': False, 'black': False}
+        self.hq_captured_notice = None
         self.bataille_ready = {'white': False, 'black': False} if self.variant == 'bataille' else None
         self.bataille_bench = {
             'white': ['R','N','B','Q','K','B','N','R','P','P','P','P','P','P','P','P'],
@@ -512,7 +515,7 @@ class GameRoom:
         if self.variant == 'bataille':
             return bool(self.bataille_ready['white'] and self.bataille_ready['black'])
         if self.variant == 'hidden_queen':
-            return bool(self.hidden_queen['white'] and self.hidden_queen['black'])
+            return bool(self.hq_setup_locked or (self.hidden_queen['white'] and self.hidden_queen['black']))
         return True
 
     def is_in_countdown(self):
@@ -644,7 +647,7 @@ class GameRoom:
             return
             
         if self.variant == 'hidden_queen':
-            if not self.hidden_queen['white'] or not self.hidden_queen['black']:
+            if not self.setup_completed():
                 self.legal_moves = {}
                 return
                 
@@ -849,6 +852,8 @@ def apply_bot_move_to_room(room: GameRoom) -> bool:
             en_passant_target=room.en_passant_target,
             castling_rights=room.castling_rights,
             legal_moves=flat_moves,
+            max_time_ms=800.0,
+            ply_count=max(0, len(room.history) - 1),
         )
     else:
         bot = get_bataille_bot()
@@ -866,6 +871,7 @@ def apply_bot_move_to_room(room: GameRoom) -> bool:
     moving_piece = room.board[sr][sc]
     target_piece = room.board[tr][tc]
     opp_color = 'black' if room.bot_color == 'white' else 'white'
+    room.hq_captured_notice = None
 
     if chosen_move.get('is_castling'):
         rf_r, rf_c = chosen_move['rook_from']
@@ -881,6 +887,10 @@ def apply_bot_move_to_room(room: GameRoom) -> bool:
         if target_piece:
             room.pockets[room.bot_color].append(target_piece.upper() if room.bot_color == 'white' else target_piece.lower())
             if room.variant == 'hidden_queen' and room.hidden_queen[opp_color] == [tr, tc]:
+                if not room.hidden_queen_revealed[opp_color]:
+                    room.hq_captured[opp_color] = True
+                    side_label = "des Blancs" if opp_color == 'white' else "des Noirs"
+                    room.hq_captured_notice = f"La Dame cachée {side_label} a été capturée !"
                 room.hidden_queen[opp_color] = None
                 room.hidden_queen_revealed[opp_color] = True
             if room.bot_hq_tracker is not None:
@@ -895,6 +905,10 @@ def apply_bot_move_to_room(room: GameRoom) -> bool:
             room.pockets[room.bot_color].append(ep_piece.upper() if room.bot_color == 'white' else ep_piece.lower())
             room.board[sr][tc] = ''
             if room.variant == 'hidden_queen' and room.hidden_queen[opp_color] == [sr, tc]:
+                if not room.hidden_queen_revealed[opp_color]:
+                    room.hq_captured[opp_color] = True
+                    side_label = "des Blancs" if opp_color == 'white' else "des Noirs"
+                    room.hq_captured_notice = f"La Dame cachée {side_label} a été capturée !"
                 room.hidden_queen[opp_color] = None
                 room.hidden_queen_revealed[opp_color] = True
             if room.bot_hq_tracker is not None:
@@ -1195,10 +1209,15 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                             room.en_passant_target = None
                         else:
                             opp_color = 'black' if active_color == 'white' else 'white'
+                            room.hq_captured_notice = None
                             # Handle capture
                             if target_piece:
                                 room.pockets[active_color].append(target_piece.upper() if active_color == 'white' else target_piece.lower())
                                 if room.variant == 'hidden_queen' and room.hidden_queen[opp_color] == [tr, tc]:
+                                    if not room.hidden_queen_revealed[opp_color]:
+                                        room.hq_captured[opp_color] = True
+                                        side_label = "des Blancs" if opp_color == 'white' else "des Noirs"
+                                        room.hq_captured_notice = f"La Dame cachée {side_label} a été capturée !"
                                     room.hidden_queen[opp_color] = None
                                     room.hidden_queen_revealed[opp_color] = True
                                 if target_piece.lower() == 'k' and room.variant != 'antichess':
@@ -1209,6 +1228,10 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                                 room.pockets[active_color].append(ep_piece.upper() if active_color == 'white' else ep_piece.lower())
                                 room.board[sr][tc] = ''
                                 if room.variant == 'hidden_queen' and room.hidden_queen[opp_color] == [sr, tc]:
+                                    if not room.hidden_queen_revealed[opp_color]:
+                                        room.hq_captured[opp_color] = True
+                                        side_label = "des Blancs" if opp_color == 'white' else "des Noirs"
+                                        room.hq_captured_notice = f"La Dame cachée {side_label} a été capturée !"
                                     room.hidden_queen[opp_color] = None
                                     room.hidden_queen_revealed[opp_color] = True
                                     
@@ -1287,7 +1310,7 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                     schedule_bot_move(room)
                     
             elif msg_type == 'hidden_queen_setup':
-                if room.variant == 'hidden_queen' and not room.hidden_queen[active_color]:
+                if room.variant == 'hidden_queen' and not room.hq_setup_locked and not room.hidden_queen[active_color]:
                     pos = message.get('pos')
                     if isinstance(pos, list) and len(pos) == 2:
                         r, c = pos
@@ -1298,6 +1321,8 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                                 room.hidden_queen[active_color] = [r, c]
                                 if room.is_bot_game and room.bot_color and not room.hidden_queen[room.bot_color]:
                                     room.hidden_queen[room.bot_color] = choose_hidden_queen_pawn(room.bot_color)
+                                if room.hidden_queen['white'] is not None and room.hidden_queen['black'] is not None:
+                                    room.hq_setup_locked = True
                                 if room.setup_completed() and not room.history:
                                     room.record_history_snapshot()
                                 room.update_legal_moves()
@@ -1447,7 +1472,9 @@ async def broadcast_state(room):
                 'status': room.status,
                 'winner': room.winner,
                 'win_reason': room.win_reason,
-                'hq_chosen': room.hidden_queen[color] is not None if room.variant == 'hidden_queen' else True,
+                'hq_chosen': bool(room.hq_setup_locked or room.hidden_queen[color] is not None) if room.variant == 'hidden_queen' else True,
+                'hq_captured': room.hq_captured if room.variant == 'hidden_queen' else None,
+                'hq_captured_notice': room.hq_captured_notice if room.variant == 'hidden_queen' else None,
                 'my_hidden_queen': room.hidden_queen[color] if room.variant == 'hidden_queen' else None,
                 'last_move': visible_last_move,
                 'in_check': room.in_check,
