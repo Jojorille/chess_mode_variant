@@ -1,6 +1,6 @@
 import asyncio, json, uuid, random, copy, time, os
 from pathlib import Path
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 import uvicorn
@@ -8,15 +8,74 @@ from clash_chess import ClashChessEngine, TICK_INTERVAL
 from bataille_formations import get_random_formation, apply_formation_to_board
 from bataille_bot import get_bataille_bot
 from dame_cachee_bot import OpponentHQBeliefTracker, choose_hidden_queen_pawn, get_dame_cachee_bot
+from clash_bot import get_clash_bot
 
 BASE_DIR = Path(__file__).resolve().parent
 
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
+class CrossOriginIsolationMiddleware:
+    """Pure-ASGI middleware adding COOP/COEP headers for SharedArrayBuffer WASM."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers.append((b"cross-origin-opener-policy", b"same-origin"))
+                headers.append((b"cross-origin-embedder-policy", b"require-corp"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+app.add_middleware(CrossOriginIsolationMiddleware)
+
+
+@app.on_event("startup")
+def preload_bot_models():
+    """Load all server-side bot singletons once into RAM at startup (zero disk I/O per move)."""
+    get_bataille_bot()
+    get_dame_cachee_bot()
+    get_clash_bot()
+
 PIECES_SCORE = {'p': 1, 'n': 3, 'b': 3, 'r': 5, 'q': 9, 'k': 3}
 VALID_VARIANTS = ('classic', 'chess960', 'clubhouse', 'fog', 'antichess', 'hidden_queen', 'bataille', 'clash_chess')
-BOT_VARIANTS = ('bataille', 'hidden_queen')
+SERVER_BOT_VARIANTS = ('bataille', 'hidden_queen', 'clash_chess')
+CLIENT_BOT_VARIANTS = ('classic', 'chess960', 'clubhouse', 'fog')
+BOT_VARIANTS = SERVER_BOT_VARIANTS + CLIENT_BOT_VARIANTS
+VALID_BOT_LEVELS = ('beginner', 'amateur', 'im', 'gm')
+FAIRY_ALLOWED_FILES = {
+    'stockfish.js': 'application/javascript',
+    'stockfish.wasm': 'application/wasm',
+    'stockfish.worker.js': 'application/javascript',
+}
+FAIRY_ST_ALLOWED_FILES = {
+    'stockfish.wasm.js': 'application/javascript',
+    'stockfish.wasm': 'application/wasm',
+}
+BOT_AVATAR_FILES = {
+    'profil_blanc_sf_pion.png',
+    'profil_blanc_sf_fou.png',
+    'profil_blanc_sf_roi.png',
+    'profil_blanc_sf_dame.png',
+    'profil_bot_noir_sf_pion.png',
+    'profil_bot_noir_sf_fou.png',
+    'profil_bot_noir_sf_roi.png',
+    'profil_bot_noir_sf_dame.png',
+}
+
+BOT_MEDIA_MIME_TYPES = {
+    '.png': 'image/png',
+    '.webm': 'video/webm',
+    '.webp': 'image/webp',
+}
 
 class ChessEngine:
     @staticmethod
@@ -321,7 +380,7 @@ class ChessEngine:
         return vision
 
 class GameRoom:
-    def __init__(self, room_id, variant, host_color='white', clock_seconds=0, in_lobby=False, leader_color_choice='random', is_bot_game=False):
+    def __init__(self, room_id, variant, host_color='white', clock_seconds=0, in_lobby=False, leader_color_choice='random', is_bot_game=False, bot_level='amateur'):
         self.room_id = room_id
         self.variant = variant if variant in VALID_VARIANTS else 'classic'
         self.host_color = host_color if host_color in ('white', 'black') else 'white'
@@ -330,6 +389,8 @@ class GameRoom:
         self.players = {}
         self.in_lobby = in_lobby
         self.is_bot_game = bool(is_bot_game and self.variant in BOT_VARIANTS)
+        self.is_client_bot_game = bool(self.is_bot_game and self.variant in CLIENT_BOT_VARIANTS)
+        self.bot_level = bot_level if bot_level in VALID_BOT_LEVELS else 'amateur'
         self.bot_color = self.guest_color if self.is_bot_game else None
         self.leader_ws = None
         self.leader_color_choice = leader_color_choice if leader_color_choice in ('white', 'black', 'random') else 'random'
@@ -428,6 +489,7 @@ class GameRoom:
         self.in_check = False
         self.win_reason = None
         self.rematch_chooser = None
+        self.last_bot_think_ms = None
 
         self.hidden_queen = {'white': None, 'black': None}
         self.hidden_queen_revealed = {'white': False, 'black': False}
@@ -442,6 +504,7 @@ class GameRoom:
 
         self.promotion_pending = None
         self.clash_engine = ClashChessEngine() if self.variant == 'clash_chess' else None
+        self.next_clash_bot_action_at = 0.55
 
         self.board = self.init_board(self.variant)
         if self.is_bot_game and self.variant == 'bataille':
@@ -743,6 +806,7 @@ async def run_clash_loop(room: GameRoom):
             last_time = now
 
             room.clash_engine.tick(dt)
+            step_clash_bot_in_room(room)
             room.status = room.clash_engine.status
             room.winner = room.clash_engine.winner
             await broadcast_state(room)
@@ -823,10 +887,68 @@ def maybe_start_countdown(room: GameRoom):
         room.countdown_task = asyncio.create_task(run_countdown(room))
 
 
-def apply_bot_move_to_room(room: GameRoom) -> bool:
-    """Compute and apply one Amateur (~1200 Elo) bot move onto the room."""
-    if not room.is_bot_game or room.status != 'playing' or room.turn != room.bot_color:
+def step_clash_bot_in_room(room: GameRoom) -> bool:
+    """Execute one zero-cheat Amateur (~1200 Elo) bot decision inside Clash Chess tick loop."""
+    if (
+        not room.is_bot_game
+        or room.variant != 'clash_chess'
+        or not room.clash_engine
+        or room.clash_engine.status != 'playing'
+        or not room.bot_color
+    ):
         return False
+
+    quest_bot_color = room.bot_color
+    has_promo = any(
+        p.color == quest_bot_color and p.state == 'PROMOTING'
+        for p in room.clash_engine.pieces
+    )
+    if not has_promo and room.clash_engine.elapsed_time + 1e-9 < room.next_clash_bot_action_at:
+        return False
+
+    t0 = time.perf_counter()
+    # Anti-cheat: consume strictly the sanitized player view (never enemy energy/targets)
+    quest_bot_view = room.clash_engine.get_state_for_player(quest_bot_color)
+    quest_bot = get_clash_bot()
+    quest_action = quest_bot.choose_action(quest_bot_view, quest_bot_color)
+    think_ms = (time.perf_counter() - t0) * 1000.0
+    room.last_bot_think_ms = round(think_ms, 2)
+
+    act_type = quest_action.get('type')
+    if act_type == 'promote':
+        room.clash_engine.promote_piece(
+            quest_bot_color,
+            quest_action.get('piece_id', ''),
+            quest_action.get('piece', 'q'),
+        )
+    elif act_type == 'spawn':
+        room.clash_engine.spawn_piece(
+            quest_bot_color,
+            quest_action.get('piece', 'p'),
+            int(quest_action.get('row', 0)),
+            int(quest_action.get('col', 0)),
+        )
+    elif act_type == 'move':
+        to_sq = quest_action.get('to')
+        if isinstance(to_sq, (list, tuple)) and len(to_sq) == 2:
+            room.clash_engine.move_piece(
+                quest_bot_color,
+                quest_action.get('piece_id', ''),
+                int(to_sq[0]),
+                int(to_sq[1]),
+            )
+
+    room.next_clash_bot_action_at = room.clash_engine.elapsed_time + quest_bot.next_decision_delay(
+        has_pending_promo=has_promo
+    )
+    return True
+
+
+def apply_bot_move_to_room(room: GameRoom) -> bool:
+    """Compute and apply one server-side Amateur (~1200 Elo) bot move onto the room."""
+    if not room.is_bot_game or room.is_client_bot_game or room.variant == 'clash_chess' or room.status != 'playing' or room.turn != room.bot_color:
+        return False
+    t_move_start = time.perf_counter()
     flat_moves = [m for lst in room.legal_moves.values() for m in lst]
     if not flat_moves:
         room.update_legal_moves()
@@ -852,7 +974,7 @@ def apply_bot_move_to_room(room: GameRoom) -> bool:
             en_passant_target=room.en_passant_target,
             castling_rights=room.castling_rights,
             legal_moves=flat_moves,
-            max_time_ms=800.0,
+            max_time_ms=400.0,
             ply_count=max(0, len(room.history) - 1),
         )
     else:
@@ -862,6 +984,7 @@ def apply_bot_move_to_room(room: GameRoom) -> bool:
             room.bot_color,
             room.en_passant_target,
             legal_moves=flat_moves,
+            max_time_ms=400.0,
         )
     if not chosen_move:
         return False
@@ -943,15 +1066,19 @@ def apply_bot_move_to_room(room: GameRoom) -> bool:
         room.last_turn_timestamp = time.monotonic()
     room.record_history_snapshot()
     room.update_legal_moves()
+    think_ms = (time.perf_counter() - t_move_start) * 1000.0
+    room.last_bot_think_ms = round(think_ms, 1)
+    print(f"[BotTiming] variant={room.variant} think_ms={think_ms:.1f}", flush=True)
     return True
 
 
 async def run_bot_turn(room: GameRoom):
-    """Execute the bot's move asynchronously with a brief visual delay."""
+    """Execute the server-side bot's move immediately with adaptive <=150ms pacing."""
     try:
-        await asyncio.sleep(0.25)
         if (
             not room.is_bot_game
+            or room.is_client_bot_game
+            or room.variant == 'clash_chess'
             or room.in_lobby
             or room.status != 'playing'
             or not room.setup_completed()
@@ -963,6 +1090,10 @@ async def run_bot_turn(room: GameRoom):
             await broadcast_state(room)
             return
         if apply_bot_move_to_room(room):
+            think_sec = (room.last_bot_think_ms or 0.0) / 1000.0
+            remaining_delay = max(0.0, 0.15 - think_sec)
+            if remaining_delay > 0.0:
+                await asyncio.sleep(remaining_delay)
             await broadcast_state(room)
     except asyncio.CancelledError:
         pass
@@ -972,9 +1103,11 @@ async def run_bot_turn(room: GameRoom):
 
 
 def schedule_bot_move(room: GameRoom):
-    """Trigger the bot move loop if it is currently the bot's turn."""
+    """Trigger the server-side bot move loop if it is currently the bot's turn."""
     if (
         not room.is_bot_game
+        or room.is_client_bot_game
+        or room.variant == 'clash_chess'
         or room.in_lobby
         or room.status != 'playing'
         or not room.setup_completed()
@@ -984,6 +1117,149 @@ def schedule_bot_move(room: GameRoom):
         return
     if room.bot_task is None or room.bot_task.done():
         room.bot_task = asyncio.create_task(run_bot_turn(room))
+
+
+def validate_and_apply_move(room: GameRoom, active_color: str, m_in: dict, auto_promo_piece: str = None) -> bool:
+    """Validate m_in against room.legal_moves and apply it authoritatively."""
+    if not isinstance(m_in, dict):
+        return False
+    from_val = m_in.get('from')
+    if from_val == 'drop':
+        key = f"drop_{m_in.get('piece')}"
+    elif isinstance(from_val, list) and len(from_val) == 2:
+        key = f"{from_val[0]},{from_val[1]}"
+    else:
+        return False
+
+    valid_move = None
+    if key in room.legal_moves:
+        for cand in room.legal_moves[key]:
+            if cand['to'] == m_in.get('to'):
+                if from_val == 'drop':
+                    if cand.get('piece') == m_in.get('piece'):
+                        valid_move = cand
+                        break
+                else:
+                    valid_move = cand
+                    break
+
+    if not valid_move:
+        return False
+
+    m = valid_move
+    if m['from'] == 'drop':
+        p_type = m['piece']
+        if p_type not in room.pockets[active_color]:
+            return False
+        room.hq_captured_notice = None
+        room.board[m['to'][0]][m['to'][1]] = p_type
+        room.pockets[active_color].remove(p_type)
+        room.en_passant_target = None
+        room.last_move = {'from': 'drop', 'to': list(m['to'])}
+        room.turn = 'black' if room.turn == 'white' else 'white'
+        room.last_turn_timestamp = time.monotonic()
+        room.record_history_snapshot()
+    else:
+        sr, sc = m['from']
+        tr, tc = m['to']
+        moving_piece = room.board[sr][sc]
+        target_piece = room.board[tr][tc]
+
+        if m.get('is_castling'):
+            rf_r, rf_c = m['rook_from']
+            rt_r, rt_c = m['rook_to']
+            rook_piece = room.board[rf_r][rf_c]
+            room.hq_captured_notice = None
+            room.board[sr][sc] = ''
+            room.board[rf_r][rf_c] = ''
+            room.board[tr][tc] = moving_piece
+            room.board[rt_r][rt_c] = rook_piece
+            room.update_castling_rights_for_move(active_color, sr, sc, tr, tc, moving_piece)
+            room.en_passant_target = None
+        else:
+            opp_color = 'black' if active_color == 'white' else 'white'
+            room.hq_captured_notice = None
+            if target_piece:
+                room.pockets[active_color].append(target_piece.upper() if active_color == 'white' else target_piece.lower())
+                if room.variant == 'hidden_queen' and room.hidden_queen[opp_color] == [tr, tc]:
+                    if not room.hidden_queen_revealed[opp_color]:
+                        room.hq_captured[opp_color] = True
+                        side_label = "des Blancs" if opp_color == 'white' else "des Noirs"
+                        room.hq_captured_notice = f"La Dame cachée {side_label} a été capturée !"
+                    room.hidden_queen[opp_color] = None
+                    room.hidden_queen_revealed[opp_color] = True
+                if target_piece.lower() == 'k' and room.variant != 'antichess':
+                    room.status = "game_over"
+                    room.winner = active_color
+            elif m.get('is_ep'):
+                ep_piece = room.board[sr][tc]
+                room.pockets[active_color].append(ep_piece.upper() if active_color == 'white' else ep_piece.lower())
+                room.board[sr][tc] = ''
+                if room.variant == 'hidden_queen' and room.hidden_queen[opp_color] == [sr, tc]:
+                    if not room.hidden_queen_revealed[opp_color]:
+                        room.hq_captured[opp_color] = True
+                        side_label = "des Blancs" if opp_color == 'white' else "des Noirs"
+                        room.hq_captured_notice = f"La Dame cachée {side_label} a été capturée !"
+                    room.hidden_queen[opp_color] = None
+                    room.hidden_queen_revealed[opp_color] = True
+
+            room.board[tr][tc] = moving_piece
+            room.board[sr][sc] = ''
+            room.update_castling_rights_for_move(active_color, sr, sc, tr, tc, moving_piece)
+
+            if moving_piece.lower() == 'p' and abs(tr - sr) == 2:
+                room.en_passant_target = [(sr + tr) // 2, sc]
+            else:
+                room.en_passant_target = None
+
+            if room.variant == 'hidden_queen':
+                if room.hidden_queen[active_color] == [sr, sc]:
+                    room.hidden_queen[active_color] = [tr, tc]
+                    if m.get('hq_reveal'):
+                        room.hidden_queen_revealed[active_color] = True
+                        room.board[tr][tc] = 'Q' if active_color == 'white' else 'q'
+
+        room.last_move = {'from': [sr, sc], 'to': [tr, tc]}
+
+        if room.status != "game_over" and room.board[tr][tc].lower() == 'p' and (tr == 0 or tr == 7):
+            if auto_promo_piece is not None:
+                chosen = auto_promo_piece.upper() if isinstance(auto_promo_piece, str) else 'Q'
+                if chosen not in ('Q', 'R', 'B', 'N'):
+                    chosen = 'Q'
+                room.board[tr][tc] = chosen if active_color == 'white' else chosen.lower()
+                if room.variant == 'hidden_queen' and room.hidden_queen[active_color] == [tr, tc]:
+                    room.hidden_queen[active_color] = None
+                    room.hidden_queen_revealed[active_color] = True
+                room.turn = 'black' if room.turn == 'white' else 'white'
+                room.last_turn_timestamp = time.monotonic()
+                room.record_history_snapshot()
+            else:
+                room.status = "awaiting_promotion"
+                room.promotion_pending = {'to': [tr, tc], 'color': active_color}
+        else:
+            if room.status != "game_over":
+                room.turn = 'black' if room.turn == 'white' else 'white'
+                room.last_turn_timestamp = time.monotonic()
+            room.record_history_snapshot()
+
+        if (
+            room.bot_hq_tracker is not None
+            and room.variant == 'hidden_queen'
+            and active_color != room.bot_color
+            and not m.get('is_castling')
+        ):
+            room.bot_hq_tracker.on_opponent_move(
+                sr,
+                sc,
+                tr,
+                tc,
+                revealed_flag=bool(m.get('hq_reveal')),
+                is_promotion=(room.status == 'awaiting_promotion'),
+                is_capture=bool(target_piece or m.get('is_ep')),
+            )
+
+    room.update_legal_moves()
+    return True
 
 
 @app.websocket("/ws/{room_id}/{player_color}")
@@ -1157,133 +1433,26 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                     continue
                 if room.turn == active_color and room.status == "playing":
                     m_in = message.get('move', {})
-                    if not isinstance(m_in, dict):
-                        continue
-                    
-                    # Server authoritative validation
-                    key = f"drop_{m_in.get('piece')}" if m_in.get('from') == 'drop' else f"{m_in.get('from', [-1,-1])[0]},{m_in.get('from', [-1,-1])[1]}"
-                    valid_move = None
-                    if key in room.legal_moves:
-                        for cand in room.legal_moves[key]:
-                            if cand['to'] == m_in.get('to'):
-                                if m_in.get('from') == 'drop':
-                                    if cand.get('piece') == m_in.get('piece'):
-                                        valid_move = cand
-                                        break
-                                else:
-                                    valid_move = cand
-                                    break
-                    
-                    if not valid_move:
-                        # Reject illegal move cleanly without crashing
+                    if not validate_and_apply_move(room, active_color, m_in):
                         await broadcast_state(room)
                         continue
-                    
-                    m = valid_move
-                    
-                    if m['from'] == 'drop':
-                        p_type = m['piece']
-                        if p_type in room.pockets[active_color]:
-                            room.board[m['to'][0]][m['to'][1]] = p_type
-                            room.pockets[active_color].remove(p_type)
-                            room.en_passant_target = None
-                            room.last_move = {'from': 'drop', 'to': list(m['to'])}
-                            room.turn = 'black' if room.turn == 'white' else 'white'
-                            room.last_turn_timestamp = time.monotonic()
-                            room.record_history_snapshot()
-                    else:
-                        sr, sc = m['from']
-                        tr, tc = m['to']
-                        moving_piece = room.board[sr][sc]
-                        target_piece = room.board[tr][tc]
-
-                        if m.get('is_castling'):
-                            rf_r, rf_c = m['rook_from']
-                            rt_r, rt_c = m['rook_to']
-                            rook_piece = room.board[rf_r][rf_c]
-                            room.board[sr][sc] = ''
-                            room.board[rf_r][rf_c] = ''
-                            room.board[tr][tc] = moving_piece
-                            room.board[rt_r][rt_c] = rook_piece
-                            room.update_castling_rights_for_move(active_color, sr, sc, tr, tc, moving_piece)
-                            room.en_passant_target = None
-                        else:
-                            opp_color = 'black' if active_color == 'white' else 'white'
-                            room.hq_captured_notice = None
-                            # Handle capture
-                            if target_piece:
-                                room.pockets[active_color].append(target_piece.upper() if active_color == 'white' else target_piece.lower())
-                                if room.variant == 'hidden_queen' and room.hidden_queen[opp_color] == [tr, tc]:
-                                    if not room.hidden_queen_revealed[opp_color]:
-                                        room.hq_captured[opp_color] = True
-                                        side_label = "des Blancs" if opp_color == 'white' else "des Noirs"
-                                        room.hq_captured_notice = f"La Dame cachée {side_label} a été capturée !"
-                                    room.hidden_queen[opp_color] = None
-                                    room.hidden_queen_revealed[opp_color] = True
-                                if target_piece.lower() == 'k' and room.variant != 'antichess':
-                                    room.status = "game_over"
-                                    room.winner = active_color
-                            elif m.get('is_ep'):
-                                ep_piece = room.board[sr][tc]
-                                room.pockets[active_color].append(ep_piece.upper() if active_color == 'white' else ep_piece.lower())
-                                room.board[sr][tc] = ''
-                                if room.variant == 'hidden_queen' and room.hidden_queen[opp_color] == [sr, tc]:
-                                    if not room.hidden_queen_revealed[opp_color]:
-                                        room.hq_captured[opp_color] = True
-                                        side_label = "des Blancs" if opp_color == 'white' else "des Noirs"
-                                        room.hq_captured_notice = f"La Dame cachée {side_label} a été capturée !"
-                                    room.hidden_queen[opp_color] = None
-                                    room.hidden_queen_revealed[opp_color] = True
-                                    
-                            room.board[tr][tc] = moving_piece
-                            room.board[sr][sc] = ''
-                            room.update_castling_rights_for_move(active_color, sr, sc, tr, tc, moving_piece)
-                            
-                            # En Passant logic setup
-                            if moving_piece.lower() == 'p' and abs(tr - sr) == 2:
-                                room.en_passant_target = [(sr + tr) // 2, sc]
-                            else:
-                                room.en_passant_target = None
-                            
-                            # Hidden queen logic
-                            if room.variant == 'hidden_queen':
-                                if room.hidden_queen[active_color] == [sr, sc]:
-                                    room.hidden_queen[active_color] = [tr, tc]
-                                    if m.get('hq_reveal'):
-                                        room.hidden_queen_revealed[active_color] = True
-                                        room.board[tr][tc] = 'Q' if active_color == 'white' else 'q'
-
-                        room.last_move = {'from': [sr, sc], 'to': [tr, tc]}
-                        
-                        # Promotion intercept (only if piece on target square is still an unrevealed pawn)
-                        if room.status != "game_over" and room.board[tr][tc].lower() == 'p' and (tr == 0 or tr == 7):
-                            room.status = "awaiting_promotion"
-                            room.promotion_pending = {'to': [tr, tc], 'color': active_color}
-                        else:
-                            if room.status != "game_over":
-                                room.turn = 'black' if room.turn == 'white' else 'white'
-                                room.last_turn_timestamp = time.monotonic()
-                            room.record_history_snapshot()
-
-                        if (
-                            room.bot_hq_tracker is not None
-                            and room.variant == 'hidden_queen'
-                            and active_color != room.bot_color
-                            and not m.get('is_castling')
-                        ):
-                            room.bot_hq_tracker.on_opponent_move(
-                                sr,
-                                sc,
-                                tr,
-                                tc,
-                                revealed_flag=bool(m.get('hq_reveal')),
-                                is_promotion=(room.status == 'awaiting_promotion'),
-                                is_capture=bool(target_piece or m.get('is_ep')),
-                            )
-                            
-                    room.update_legal_moves()
                     await broadcast_state(room)
                     schedule_bot_move(room)
+
+            elif msg_type == 'bot_move':
+                if room.is_in_countdown():
+                    await broadcast_state(room)
+                    continue
+                if room.sync_active_clock():
+                    await broadcast_state(room)
+                    continue
+                if room.is_client_bot_game and room.turn == room.bot_color and room.status == "playing":
+                    m_in = message.get('move', {})
+                    promo_choice = message.get('promotion', 'Q')
+                    if not validate_and_apply_move(room, room.bot_color, m_in, auto_promo_piece=promo_choice):
+                        await broadcast_state(room)
+                        continue
+                    await broadcast_state(room)
                     
             elif msg_type == 'promote':
                 if room.status == "awaiting_promotion" and room.promotion_pending and room.promotion_pending['color'] == active_color:
@@ -1418,16 +1587,22 @@ async def broadcast_state(room):
                 state = {
                     'type': 'state_update',
                     'in_lobby': False,
+                    'is_bot_game': room.is_bot_game,
+                    'is_client_bot_game': False,
+                    'bot_level': 'amateur' if room.is_bot_game else None,
+                    'bot_color': room.bot_color,
+                    'last_bot_think_ms': room.last_bot_think_ms,
                     'is_leader': room.is_leader(ws),
                     'lobby_config': lobby_cfg,
                     'leader_launched': room.leader_launched,
                     'guest_ready': room.guest_ready,
                     'rematch_chooser': room.rematch_chooser,
-                    'players_count': len(room.players),
+                    'players_count': 2 if room.is_bot_game else len(room.players),
                     'assigned_color': color,
                     'variant': 'clash_chess',
                     'status': room.clash_engine.status,
                     'winner': room.clash_engine.winner,
+                    'win_reason': room.clash_engine.win_reason,
                     'turn': None,
                     'countdown': countdown_val,
                     'rematch_requests': rematch_list,
@@ -1437,6 +1612,28 @@ async def broadcast_state(room):
             except Exception:
                 pass
         return
+
+    bot_turn_payload = None
+    if (
+        room.is_client_bot_game
+        and room.status == 'playing'
+        and room.turn == room.bot_color
+        and not countdown_val
+    ):
+        bot_board, bot_vision = room.get_masked_board(room.bot_color)
+        bot_turn_payload = {
+            'variant': room.variant,
+            'bot_color': room.bot_color,
+            'bot_level': room.bot_level,
+            'turn': room.turn,
+            'board': bot_board,
+            'vision_map': bot_vision,
+            'pockets': room.pockets,
+            'castling_rights': room.castling_rights,
+            'en_passant_target': room.en_passant_target,
+            'legal_moves': room.legal_moves,
+            'ply_count': max(0, len(room.history) - 1),
+        }
 
     for color, ws in list(room.players.items()):
         try:
@@ -1454,6 +1651,11 @@ async def broadcast_state(room):
                 'type': 'state_update',
                 'in_lobby': False,
                 'is_bot_game': room.is_bot_game,
+                'is_client_bot_game': room.is_client_bot_game,
+                'bot_level': room.bot_level if room.is_bot_game else None,
+                'bot_color': room.bot_color,
+                'bot_turn_payload': bot_turn_payload,
+                'last_bot_think_ms': room.last_bot_think_ms,
                 'is_leader': room.is_leader(ws),
                 'lobby_config': lobby_cfg,
                 'leader_launched': room.leader_launched,
@@ -1490,7 +1692,7 @@ async def broadcast_state(room):
             pass
 
 @app.post("/create_room")
-async def create_room(variant: str = 'classic', color: str = 'random', clock: int = 0, lobby: bool = True, bot: bool = False):
+async def create_room(variant: str = 'classic', color: str = 'random', clock: int = 0, lobby: bool = True, bot: bool = False, bot_level: str = 'amateur'):
     room_id = str(uuid.uuid4())[:8]
     if color in ('white', 'black'):
         host_color = color
@@ -1500,6 +1702,7 @@ async def create_room(variant: str = 'classic', color: str = 'random', clock: in
     leader_choice = color if color in ('white', 'black', 'random') else 'random'
     is_bot_game = bool(bot and variant in BOT_VARIANTS)
     effective_lobby = False if is_bot_game else lobby
+    resolved_bot_level = bot_level if bot_level in VALID_BOT_LEVELS else 'amateur'
     rooms[room_id] = GameRoom(
         room_id,
         variant,
@@ -1508,6 +1711,7 @@ async def create_room(variant: str = 'classic', color: str = 'random', clock: in
         in_lobby=effective_lobby,
         leader_color_choice=leader_choice,
         is_bot_game=is_bot_game,
+        bot_level=resolved_bot_level,
     )
     return {
         "room_id": room_id,
@@ -1516,6 +1720,8 @@ async def create_room(variant: str = 'classic', color: str = 'random', clock: in
         "clock": rooms[room_id].clock_seconds or 0,
         "in_lobby": rooms[room_id].in_lobby,
         "is_bot_game": rooms[room_id].is_bot_game,
+        "is_client_bot_game": rooms[room_id].is_client_bot_game,
+        "bot_level": rooms[room_id].bot_level if rooms[room_id].is_bot_game else None,
     }
 
 @app.get("/room_info/{room_id}")
@@ -1533,15 +1739,89 @@ async def get_room_info(room_id: str):
 @app.get("/")
 @app.get("/index.html")
 async def serve_index():
-    return FileResponse(BASE_DIR / "index.html")
+    return FileResponse(BASE_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 @app.get("/style.css")
 async def serve_css():
-    return FileResponse(BASE_DIR / "style.css", media_type="text/css")
+    return FileResponse(BASE_DIR / "style.css", media_type="text/css", headers={"Cache-Control": "no-cache"})
 
 @app.get("/game_logic.js")
 async def serve_js():
-    return FileResponse(BASE_DIR / "game_logic.js", media_type="application/javascript")
+    return FileResponse(BASE_DIR / "game_logic.js", media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+@app.get("/fairy_worker.js")
+async def serve_fairy_worker():
+    return FileResponse(
+        BASE_DIR / "fairy_worker.js",
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "no-cache",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
+
+@app.get("/static/fairy/{filename}")
+async def serve_fairy_static(filename: str):
+    media_type = FAIRY_ALLOWED_FILES.get(filename)
+    if not media_type:
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(
+        BASE_DIR / "static" / "fairy" / filename,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
+
+@app.get("/static/fairy-st/{filename}")
+async def serve_fairy_st_static(filename: str):
+    media_type = FAIRY_ST_ALLOWED_FILES.get(filename)
+    if not media_type:
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(
+        BASE_DIR / "static" / "fairy-st" / filename,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
+
+@app.get("/profil_blanc_noir/{filepath:path}")
+async def serve_bot_avatar(filepath: str):
+    if not filepath or ".." in filepath or "\\" in filepath or filepath.startswith("/"):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    rel_path = Path(filepath)
+    ext = rel_path.suffix.lower()
+    media_type = BOT_MEDIA_MIME_TYPES.get(ext)
+    if not media_type:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    profil_root = (BASE_DIR / "profil_blanc_noir").resolve()
+    candidates = [profil_root / rel_path]
+    if len(rel_path.parts) == 1:
+        candidates.append(profil_root / "3D_logo" / rel_path)
+
+    target_file = None
+    for cand in candidates:
+        resolved = cand.resolve()
+        if resolved.is_relative_to(profil_root) and resolved.is_file():
+            target_file = resolved
+            break
+
+    if target_file is None:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    return FileResponse(
+        target_file,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
 
 @app.get("/icone_site.png")
 async def serve_favicon():
@@ -1553,4 +1833,8 @@ async def serve_background():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
+    print("=" * 72, flush=True)
+    print(f"  Serveur Chess Multi-Variantes demarre sur : http://127.0.0.1:{port}", flush=True)
+    print(f"  Ouvrez cette URL dans votre navigateur (ne pas ouvrir index.html via file://)", flush=True)
+    print("=" * 72, flush=True)
     uvicorn.run("app:app", host="0.0.0.0", port=port)

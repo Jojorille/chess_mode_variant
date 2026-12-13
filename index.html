@@ -10,6 +10,9 @@
 </head>
 <body>
     <div id="app-container">
+        <div id="file-protocol-warning" class="hidden" style="background:#7f1d1d; color:#fef2f2; border:1px solid #ef4444; border-radius:8px; padding:10px 14px; margin-bottom:12px; font-size:0.9rem; line-height:1.4; text-align:center;">
+            Avertissement : vous avez ouvert <strong>index.html</strong> en fichier local (<code>file://</code>). Le moteur IA Fairy-Stockfish ne peut pas fonctionner dans ce mode. Lancez <code>python app.py</code> dans un terminal puis ouvrez <strong>http://127.0.0.1:8000</strong> dans votre navigateur.
+        </div>
         
         <div id="header">
             <div class="header-top-row">
@@ -31,9 +34,20 @@
                 </select>
                 <div id="bataille-mode-wrapper" class="hidden">
                     <label for="bataille-opponent-select" class="menu-label">Adversaire :</label>
+                    <img id="amateur-bot-preview-avatar" class="bot-avatar-mini hidden" src="/profil_blanc_noir/profil_bot_noir_sf_fou.png" alt="Avatar du bot Amateur">
                     <select id="bataille-opponent-select">
                         <option value="human" selected>Multijoueur (Salon)</option>
                         <option value="bot_1200">Solo vs Bot (Amateur ~1200 Elo)</option>
+                    </select>
+                </div>
+                <div id="bot-level-wrapper" class="hidden">
+                    <label for="bot-level-select" class="menu-label">Niveau du Bot :</label>
+                    <img id="bot-level-preview-avatar" class="bot-avatar-mini" src="/profil_blanc_noir/profil_bot_noir_sf_fou.png" alt="Avatar du bot">
+                    <select id="bot-level-select">
+                        <option value="beginner">Débutant</option>
+                        <option value="amateur" selected>Amateur (~1200 Elo)</option>
+                        <option value="im">Maître International (~2200 Elo)</option>
+                        <option value="gm">Grand Maître (~2650 Elo)</option>
                     </select>
                 </div>
                 <div id="color-select-wrapper">
@@ -151,6 +165,7 @@
             <h3 id="status-message"></h3>
             <h4 id="game-over-message" class="hidden"></h4>
             <div id="hq-capture-notice" class="hidden" style="text-align:center; color:#f59e0b; font-weight:bold; font-size:0.95rem; margin-bottom:6px;"></div>
+            <div id="engine-error-banner" class="hidden" style="background:#7f1d1d; color:#fef2f2; border:1px solid #ef4444; border-radius:8px; padding:8px 12px; margin-bottom:8px; font-size:0.88rem; font-weight:600; text-align:center;"></div>
             
             <div id="bataille-setup-area" class="hidden">
                 <h4>Placez vos pièces (4 premières lignes)</h4>
@@ -158,9 +173,18 @@
                 <button id="bataille-ready-btn" style="background-color: #5cb85c; margin-top:6px;">Prêt pour la Bataille !</button>
             </div>
 
-            <div id="opponent-bar" class="player-bar">
-                <div id="opponent-pocket" class="pocket hidden"></div>
-                <div id="opponent-clock" class="chess-clock hidden">05:00</div>
+            <div id="opponent-stage" class="opponent-stage">
+                <div id="bot-opponent-row" class="bot-opponent-row hidden">
+                    <div id="bot-opponent-badge" class="bot-opponent-badge">
+                        <span id="bot-opponent-name" class="bot-opponent-name">Débutant</span>
+                        <img id="bot-opponent-avatar" class="bot-avatar-img" src="" alt="Avatar du Bot">
+                    </div>
+                </div>
+
+                <div id="opponent-bar" class="player-bar">
+                    <div id="opponent-pocket" class="pocket hidden"></div>
+                    <div id="opponent-clock" class="chess-clock hidden">05:00</div>
+                </div>
             </div>
 
             <div id="clash-hud" class="hidden">
@@ -218,6 +242,93 @@
                     <div id="clash-hover-preview" class="clash-piece clash-hover-ghost hidden"></div>
                 </div>
                 <canvas id="clash-fx-canvas" class="hidden"></canvas>
+
+                <!-- Overlay animations de fin de partie (Victoire / Défaite) -->
+                <div id="endgame-fx-overlay" class="endgame-fx-overlay hidden" aria-live="polite">
+                    <div id="endgame-fx-title-wrap" class="endgame-fx-title-wrap">
+                        <div id="endgame-fx-title" class="endgame-fx-title">VICTOIRE</div>
+                        <div id="endgame-title-shards" class="endgame-title-shards" aria-hidden="true">
+                            <span class="endgame-title-shard title-shard-1">DÉFAITE</span>
+                            <span class="endgame-title-shard title-shard-2">DÉFAITE</span>
+                            <span class="endgame-title-shard title-shard-3">DÉFAITE</span>
+                            <span class="endgame-title-shard title-shard-4">DÉFAITE</span>
+                            <span class="endgame-title-shard title-shard-5">DÉFAITE</span>
+                            <span class="endgame-title-shard title-shard-6">DÉFAITE</span>
+                            <span class="endgame-title-shard title-shard-7">DÉFAITE</span>
+                        </div>
+                        <svg id="endgame-title-cracks-svg" class="endgame-title-cracks-svg" viewBox="0 0 320 76" preserveAspectRatio="none" aria-hidden="true">
+                            <path class="crack-line crack-shadow" d="M162,38 L128,6 M162,38 L198,4 M162,38 L244,24 M162,38 L224,72 M162,38 L142,72 M162,38 L82,66 M162,38 L66,22 M128,6 L98,32 M244,24 L278,48 M82,66 L44,44"/>
+                            <path class="crack-line crack-glow" d="M162,38 L128,6 M162,38 L198,4 M162,38 L244,24 M162,38 L224,72 M162,38 L142,72 M162,38 L82,66 M162,38 L66,22 M128,6 L98,32 M244,24 L278,48 M82,66 L44,44"/>
+                        </svg>
+                    </div>
+                    <div id="endgame-fx-medallion-stage" class="endgame-fx-medallion-stage">
+                        <!-- Rayonnement doré rotatif (Victoire) -->
+                        <svg id="endgame-victory-rays" class="endgame-victory-rays" viewBox="0 0 260 260" aria-hidden="true">
+                            <defs>
+                                <radialGradient id="victoryRayGold" cx="50%" cy="50%" r="50%">
+                                    <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+                                    <stop offset="35%" stop-color="#fde047" stop-opacity="0.88"/>
+                                    <stop offset="72%" stop-color="#f59e0b" stop-opacity="0.42"/>
+                                    <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+                                </radialGradient>
+                                <radialGradient id="victoryRayWhite" cx="50%" cy="50%" r="50%">
+                                    <stop offset="0%" stop-color="#ffffff" stop-opacity="1"/>
+                                    <stop offset="45%" stop-color="#fef9c3" stop-opacity="0.72"/>
+                                    <stop offset="100%" stop-color="#fbbf24" stop-opacity="0"/>
+                                </radialGradient>
+                            </defs>
+                            <g transform="translate(130, 130)">
+                                <polygon points="0,0 -7,-126 7,-126" fill="url(#victoryRayGold)" transform="rotate(0)"/>
+                                <polygon points="0,0 -3,-98 3,-98" fill="url(#victoryRayWhite)" transform="rotate(15)"/>
+                                <polygon points="0,0 -9,-118 9,-118" fill="url(#victoryRayGold)" transform="rotate(30)"/>
+                                <polygon points="0,0 -4,-108 4,-108" fill="url(#victoryRayWhite)" transform="rotate(45)"/>
+                                <polygon points="0,0 -6,-128 6,-128" fill="url(#victoryRayGold)" transform="rotate(60)"/>
+                                <polygon points="0,0 -3,-92 3,-92" fill="url(#victoryRayWhite)" transform="rotate(75)"/>
+                                <polygon points="0,0 -8,-122 8,-122" fill="url(#victoryRayGold)" transform="rotate(90)"/>
+                                <polygon points="0,0 -4,-104 4,-104" fill="url(#victoryRayWhite)" transform="rotate(105)"/>
+                                <polygon points="0,0 -7,-126 7,-126" fill="url(#victoryRayGold)" transform="rotate(120)"/>
+                                <polygon points="0,0 -3,-96 3,-96" fill="url(#victoryRayWhite)" transform="rotate(135)"/>
+                                <polygon points="0,0 -9,-116 9,-116" fill="url(#victoryRayGold)" transform="rotate(150)"/>
+                                <polygon points="0,0 -4,-110 4,-110" fill="url(#victoryRayWhite)" transform="rotate(165)"/>
+                                <polygon points="0,0 -7,-128 7,-128" fill="url(#victoryRayGold)" transform="rotate(180)"/>
+                                <polygon points="0,0 -3,-94 3,-94" fill="url(#victoryRayWhite)" transform="rotate(195)"/>
+                                <polygon points="0,0 -8,-120 8,-120" fill="url(#victoryRayGold)" transform="rotate(210)"/>
+                                <polygon points="0,0 -4,-106 4,-106" fill="url(#victoryRayWhite)" transform="rotate(225)"/>
+                                <polygon points="0,0 -6,-126 6,-126" fill="url(#victoryRayGold)" transform="rotate(240)"/>
+                                <polygon points="0,0 -3,-98 3,-98" fill="url(#victoryRayWhite)" transform="rotate(255)"/>
+                                <polygon points="0,0 -9,-118 9,-118" fill="url(#victoryRayGold)" transform="rotate(270)"/>
+                                <polygon points="0,0 -4,-104 4,-104" fill="url(#victoryRayWhite)" transform="rotate(285)"/>
+                                <polygon points="0,0 -7,-128 7,-128" fill="url(#victoryRayGold)" transform="rotate(300)"/>
+                                <polygon points="0,0 -3,-92 3,-92" fill="url(#victoryRayWhite)" transform="rotate(315)"/>
+                                <polygon points="0,0 -8,-122 8,-122" fill="url(#victoryRayGold)" transform="rotate(330)"/>
+                                <polygon points="0,0 -4,-108 4,-108" fill="url(#victoryRayWhite)" transform="rotate(345)"/>
+                            </g>
+                        </svg>
+
+                        <!-- Aura de scintillement (Victoire) -->
+                        <div class="endgame-victory-halo" aria-hidden="true"></div>
+                        <div class="endgame-victory-sparkles" aria-hidden="true">
+                            <svg class="endgame-spark spark-1" viewBox="0 0 24 24"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>
+                            <svg class="endgame-spark spark-2" viewBox="0 0 24 24"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>
+                            <svg class="endgame-spark spark-3" viewBox="0 0 24 24"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>
+                            <svg class="endgame-spark spark-4" viewBox="0 0 24 24"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>
+                            <svg class="endgame-spark spark-5" viewBox="0 0 24 24"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>
+                            <svg class="endgame-spark spark-6" viewBox="0 0 24 24"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>
+                            <svg class="endgame-spark spark-7" viewBox="0 0 24 24"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>
+                            <svg class="endgame-spark spark-8" viewBox="0 0 24 24"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>
+                        </div>
+
+                        <!-- Aura maléfique (Défaite) -->
+                        <div class="endgame-defeat-aura aura-crimson" aria-hidden="true"></div>
+                        <div class="endgame-defeat-aura aura-violet" aria-hidden="true"></div>
+
+                        <!-- Médaillon central animé (intact en défaite, avec support rendu Blender transparent) -->
+                        <div id="endgame-fx-icon-wrap" class="endgame-fx-icon-wrap">
+                            <img id="endgame-fx-avatar" class="endgame-fx-avatar" src="" alt="">
+                            <video id="endgame-fx-video" class="endgame-fx-video hidden" autoplay muted playsinline loop preload="auto" aria-hidden="true"></video>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <div id="player-bar" class="player-bar">

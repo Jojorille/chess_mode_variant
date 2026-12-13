@@ -408,12 +408,810 @@ function renderDemoStep(variant) {
     });
 }
 
-const BOT_SUPPORTED_VARIANTS = ['bataille', 'hidden_queen'];
+const CLIENT_BOT_VARIANTS = ['classic', 'chess960', 'clubhouse', 'fog'];
+const BOT_SUPPORTED_VARIANTS = ['classic', 'chess960', 'clubhouse', 'fog', 'bataille', 'hidden_queen', 'clash_chess'];
+
+const BOT_AVATAR_MAP = {
+    white: {
+        beginner: '/profil_blanc_noir/profil_blanc_sf_pion.png',
+        amateur: '/profil_blanc_noir/profil_blanc_sf_fou.png',
+        im: '/profil_blanc_noir/profil_blanc_sf_roi.png',
+        gm: '/profil_blanc_noir/profil_blanc_sf_dame.png',
+    },
+    black: {
+        beginner: '/profil_blanc_noir/profil_bot_noir_sf_pion.png',
+        amateur: '/profil_blanc_noir/profil_bot_noir_sf_fou.png',
+        im: '/profil_blanc_noir/profil_bot_noir_sf_roi.png',
+        gm: '/profil_blanc_noir/profil_bot_noir_sf_dame.png',
+    },
+};
+
+const BOT_LEVEL_LABELS = {
+    beginner: 'Débutant',
+    amateur: 'Amateur',
+    im: 'Maître International',
+    gm: 'Grand Maître',
+};
+
+function getBotAvatarUrl(level, botColor) {
+    const colorKey = botColor === 'white' ? 'white' : 'black';
+    const levelKey = BOT_AVATAR_MAP[colorKey][level] ? level : 'amateur';
+    return BOT_AVATAR_MAP[colorKey][levelKey];
+}
+
+function updateMenuBotPreview() {
+    const previewImg = document.getElementById('bot-level-preview-avatar');
+    const amateurImg = document.getElementById('amateur-bot-preview-avatar');
+    const levelSelect = document.getElementById('bot-level-select');
+    const colorSelect = document.getElementById('color-select');
+    const playerChoice = colorSelect ? colorSelect.value : 'random';
+    const previewBotColor = playerChoice === 'black' ? 'white' : 'black';
+
+    if (previewImg && levelSelect) {
+        const level = levelSelect.value || 'amateur';
+        previewImg.src = getBotAvatarUrl(level, previewBotColor);
+        previewImg.alt = BOT_LEVEL_LABELS[level] || 'Avatar du bot';
+    }
+    if (amateurImg) {
+        amateurImg.src = getBotAvatarUrl('amateur', previewBotColor);
+        amateurImg.alt = 'Avatar Bot Amateur (~1200 Elo)';
+    }
+}
+
+function updateBotOpponentUI(state) {
+    const row = document.getElementById('bot-opponent-row');
+    const badge = document.getElementById('bot-opponent-badge');
+    const avatarImg = document.getElementById('bot-opponent-avatar');
+    const nameEl = document.getElementById('bot-opponent-name');
+    if (!row || !badge || !avatarImg || !nameEl) return;
+
+    if (!state || !state.is_bot_game || state.in_lobby) {
+        row.classList.add('hidden');
+        return;
+    }
+
+    const botColor = (state.bot_color === 'white' || state.bot_color === 'black')
+        ? state.bot_color
+        : (player_color === 'white' ? 'black' : 'white');
+    const level = state.is_client_bot_game ? (state.bot_level || 'amateur') : 'amateur';
+    const avatarUrl = getBotAvatarUrl(level, botColor);
+
+    if (avatarImg.getAttribute('src') !== avatarUrl) {
+        avatarImg.setAttribute('src', avatarUrl);
+    }
+    avatarImg.alt = BOT_LEVEL_LABELS[level] || 'Bot';
+    nameEl.innerText = BOT_LEVEL_LABELS[level] || 'Bot';
+    row.classList.remove('hidden');
+}
+
+const BLENDER_BOT_WIN_ANIMATIONS = {
+    gm_white: '/profil_blanc_noir/dame_blanche.webm',
+    im_white: '/profil_blanc_noir/roi_blanc.webm',
+};
+
+let lastEndgameFxSignature = null;
+let endgameShatterTimerId = null;
+let endgameControlsTimerId = null;
+let endgameRafId = null;
+
+function resetEndgameAnimation(clearSignature = true) {
+    if (endgameShatterTimerId) {
+        clearTimeout(endgameShatterTimerId);
+        endgameShatterTimerId = null;
+    }
+    if (endgameControlsTimerId) {
+        clearTimeout(endgameControlsTimerId);
+        endgameControlsTimerId = null;
+    }
+    if (endgameRafId) {
+        cancelAnimationFrame(endgameRafId);
+        endgameRafId = null;
+    }
+    if (clearSignature) {
+        lastEndgameFxSignature = null;
+    }
+
+    const boardContainer = document.getElementById('board-container');
+    if (boardContainer) {
+        boardContainer.classList.remove('board-defeat-gray');
+    }
+
+    const overlay = document.getElementById('endgame-fx-overlay');
+    if (overlay) {
+        overlay.classList.add('hidden');
+        overlay.classList.remove('is-victory', 'is-defeat', 'is-arrived', 'is-shattered', 'has-blender-anim');
+    }
+
+    const iconWrap = document.getElementById('endgame-fx-icon-wrap');
+    if (iconWrap) {
+        iconWrap.style.removeProperty('--fx-start-x');
+        iconWrap.style.removeProperty('--fx-start-y');
+        iconWrap.style.removeProperty('--fx-start-scale');
+    }
+
+    const avatarEl = document.getElementById('endgame-fx-avatar');
+    if (avatarEl) {
+        avatarEl.classList.remove('hidden', 'is-blender-webp');
+    }
+
+    const videoEl = document.getElementById('endgame-fx-video');
+    if (videoEl) {
+        videoEl.onerror = null;
+        try {
+            videoEl.pause();
+            videoEl.currentTime = 0;
+        } catch (err) {
+            // Ignorer si la vidéo n'est pas encore prête
+        }
+        videoEl.classList.add('hidden');
+    }
+
+    const controls = document.getElementById('controls');
+    if (controls) {
+        controls.classList.remove('endgame-controls-waiting');
+    }
+
+    const colorModal = document.getElementById('rematch-color-modal');
+    if (colorModal) {
+        colorModal.classList.remove('endgame-modal-waiting');
+    }
+}
+
+function getWinningBotBlenderAnimUrl(state, outcome) {
+    if (outcome !== 'defeat' || !state || !state.is_bot_game) {
+        return null;
+    }
+    const questBotColor = (state.bot_color === 'white' || state.bot_color === 'black')
+        ? state.bot_color
+        : (player_color === 'white' ? 'black' : 'white');
+    const questBotLevel = state.is_client_bot_game
+        ? (state.bot_level || 'amateur')
+        : (state.bot_level || 'amateur');
+    const questBotKey = `${questBotLevel}_${questBotColor}`;
+    return BLENDER_BOT_WIN_ANIMATIONS[questBotKey] || null;
+}
+
+function getEndgameIconUrl(state, outcome) {
+    if (outcome === 'defeat') {
+        if (state && state.is_bot_game) {
+            const botColor = (state.bot_color === 'white' || state.bot_color === 'black')
+                ? state.bot_color
+                : (player_color === 'white' ? 'black' : 'white');
+            const level = state.is_client_bot_game ? (state.bot_level || 'amateur') : (state.bot_level || 'amateur');
+            return getBotAvatarUrl(level, botColor);
+        }
+        const oppColor = player_color === 'white' ? 'black' : 'white';
+        return getBotAvatarUrl('im', oppColor);
+    }
+    const ownColor = (player_color === 'white' || player_color === 'black') ? player_color : 'white';
+    return getBotAvatarUrl('im', ownColor);
+}
+
+function updateEndgameAnimation(state) {
+    if (!state || state.in_lobby || state.status !== 'game_over') {
+        if (lastEndgameFxSignature !== null) {
+            resetEndgameAnimation();
+        }
+        return;
+    }
+
+    if (state.winner !== 'white' && state.winner !== 'black') {
+        resetEndgameAnimation();
+        return;
+    }
+
+    if (player_color !== 'white' && player_color !== 'black') {
+        return;
+    }
+
+    const outcome = state.winner === player_color ? 'victory' : 'defeat';
+    const winReason = state.win_reason || (state.clash && state.clash.win_reason) || '';
+    const sig = `${state.variant || ''}_${state.winner}_${winReason}_${state.ply_count || 0}_${outcome}`;
+    if (sig === lastEndgameFxSignature) {
+        return;
+    }
+
+    resetEndgameAnimation();
+    lastEndgameFxSignature = sig;
+
+    const boardContainer = document.getElementById('board-container');
+    const overlay = document.getElementById('endgame-fx-overlay');
+    const titleEl = document.getElementById('endgame-fx-title');
+    const titleShards = document.querySelectorAll('#endgame-title-shards .endgame-title-shard');
+    const iconWrap = document.getElementById('endgame-fx-icon-wrap');
+    const avatarEl = document.getElementById('endgame-fx-avatar');
+    const videoEl = document.getElementById('endgame-fx-video');
+    const controls = document.getElementById('controls');
+    const colorModal = document.getElementById('rematch-color-modal');
+    if (!boardContainer || !overlay || !titleEl || !iconWrap || !avatarEl) return;
+
+    const questTitleText = outcome === 'victory' ? 'VICTOIRE' : 'DÉFAITE';
+    titleEl.innerText = questTitleText;
+    titleShards.forEach((shard) => {
+        shard.textContent = questTitleText;
+    });
+
+    const iconUrl = getEndgameIconUrl(state, outcome);
+    const questBlenderAnimUrl = getWinningBotBlenderAnimUrl(state, outcome);
+    const questIsWebm = Boolean(questBlenderAnimUrl && questBlenderAnimUrl.toLowerCase().endsWith('.webm'));
+    const questIsWebp = Boolean(questBlenderAnimUrl && questBlenderAnimUrl.toLowerCase().endsWith('.webp'));
+
+    avatarEl.alt = outcome === 'victory' ? 'Victoire' : 'Défaite';
+
+    if (questIsWebm && videoEl) {
+        overlay.classList.add('has-blender-anim');
+        avatarEl.setAttribute('src', iconUrl);
+        avatarEl.classList.add('hidden');
+        avatarEl.classList.remove('is-blender-webp');
+
+        if (videoEl.getAttribute('src') !== questBlenderAnimUrl) {
+            videoEl.setAttribute('src', questBlenderAnimUrl);
+            videoEl.load();
+        }
+        videoEl.muted = true;
+        videoEl.playsInline = true;
+        videoEl.loop = true;
+        try {
+            videoEl.currentTime = 0;
+        } catch (err) {
+            // Ignorer si les métadonnées vidéo ne sont pas encore chargées
+        }
+        videoEl.onerror = () => {
+            videoEl.classList.add('hidden');
+            overlay.classList.remove('has-blender-anim');
+            avatarEl.classList.remove('hidden', 'is-blender-webp');
+        };
+        videoEl.classList.remove('hidden');
+        const questPlayPromise = videoEl.play();
+        if (questPlayPromise && typeof questPlayPromise.catch === 'function') {
+            questPlayPromise.catch(() => {});
+        }
+    } else if (questIsWebp) {
+        overlay.classList.add('has-blender-anim');
+        if (videoEl) {
+            videoEl.pause();
+            videoEl.classList.add('hidden');
+        }
+        avatarEl.classList.remove('hidden');
+        avatarEl.classList.add('is-blender-webp');
+        avatarEl.setAttribute('src', `${questBlenderAnimUrl}?t=${Date.now()}`);
+    } else {
+        overlay.classList.remove('has-blender-anim');
+        if (videoEl) {
+            videoEl.pause();
+            videoEl.classList.add('hidden');
+        }
+        avatarEl.classList.remove('hidden', 'is-blender-webp');
+        avatarEl.setAttribute('src', iconUrl);
+    }
+
+    // Calcul du point de départ de l'icône (depuis l'avatar du bot en Solo Défaite, ou haut/bas du plateau)
+    let startX = 0;
+    let startY = outcome === 'victory' ? 135 : -135;
+    let startScale = 0.48;
+    const targetMedallionSize = questBlenderAnimUrl ? 168 : 156;
+
+    if (outcome === 'defeat' && state.is_bot_game) {
+        const botAvatar = document.getElementById('bot-opponent-avatar');
+        if (botAvatar) {
+            const botRect = botAvatar.getBoundingClientRect();
+            const boardRect = boardContainer.getBoundingClientRect();
+            if (botRect.width > 0 && boardRect.width > 0) {
+                const boardCenterX = boardRect.left + boardRect.width / 2;
+                const boardCenterY = boardRect.top + boardRect.height / 2 + 18;
+                const botCenterX = botRect.left + botRect.width / 2;
+                const botCenterY = botRect.top + botRect.height / 2;
+                startX = Math.round(botCenterX - boardCenterX);
+                startY = Math.round(botCenterY - boardCenterY);
+                startScale = Math.max(0.32, Math.min(0.7, botRect.width / targetMedallionSize));
+            }
+        }
+    }
+
+    iconWrap.style.setProperty('--fx-start-x', `${startX}px`);
+    iconWrap.style.setProperty('--fx-start-y', `${startY}px`);
+    iconWrap.style.setProperty('--fx-start-scale', String(startScale));
+
+    if (outcome === 'defeat') {
+        boardContainer.classList.add('board-defeat-gray');
+    }
+
+    if (controls) {
+        controls.classList.add('endgame-controls-waiting');
+    }
+    if (colorModal) {
+        colorModal.classList.add('endgame-modal-waiting');
+    }
+
+    overlay.classList.remove('hidden', 'is-victory', 'is-defeat', 'is-arrived', 'is-shattered');
+    overlay.classList.add(outcome === 'victory' ? 'is-victory' : 'is-defeat');
+
+    // Double rAF pour déclencher proprement la transition GPU (glissement + agrandissement)
+    endgameRafId = requestAnimationFrame(() => {
+        endgameRafId = requestAnimationFrame(() => {
+            endgameRafId = null;
+            overlay.classList.add('is-arrived');
+        });
+    });
+
+    if (outcome === 'defeat') {
+        // ~0.6s de glissement vers le centre + ~0.8s au centre = 1.4s avant fissuration et brisure du texte « DÉFAITE »
+        endgameShatterTimerId = setTimeout(() => {
+            endgameShatterTimerId = null;
+            overlay.classList.add('is-shattered');
+        }, 1400);
+    }
+
+    // Révélation des boutons de fin de partie / sélecteur de revanche après ~1.5s
+    endgameControlsTimerId = setTimeout(() => {
+        endgameControlsTimerId = null;
+        if (controls) controls.classList.remove('endgame-controls-waiting');
+        if (colorModal) colorModal.classList.remove('endgame-modal-waiting');
+    }, 1500);
+}
+
+let fairyWorker = null;
+let fairyStWorker = null;
+let fairyStReadyPromise = null;
+let fairyStLineHandler = null;
+let fairyStLastVariant = null;
+let fairyStLastLevel = null;
+let forceSingleThreadWasm = false;
+let pendingBotReqId = 0;
+let pendingBotKey = null;
+let botDelayTimerId = null;
+
+function showEngineError(message) {
+    const text = message || 'Erreur moteur IA : Fairy-Stockfish non chargé';
+    console.error(text);
+    const banner = document.getElementById('engine-error-banner');
+    if (banner) {
+        banner.innerText = text;
+        banner.classList.remove('hidden');
+    }
+    const statusEl = document.getElementById('status-message');
+    if (statusEl) {
+        statusEl.innerText = text;
+    }
+}
+
+function clearEngineError() {
+    const banner = document.getElementById('engine-error-banner');
+    if (banner) {
+        banner.innerText = '';
+        banner.classList.add('hidden');
+    }
+}
+
+function cancelPendingClientBotMove() {
+    if (botDelayTimerId) {
+        clearTimeout(botDelayTimerId);
+        botDelayTimerId = null;
+    }
+    pendingBotKey = null;
+    pendingBotReqId++;
+}
+
+function submitClientBotMove(move, promotion, startedAt, thinkMs) {
+    clearEngineError();
+    const elapsed = performance.now() - startedAt;
+    const waitMs = Math.max(0, 150 - elapsed);
+    if (botDelayTimerId) clearTimeout(botDelayTimerId);
+    botDelayTimerId = setTimeout(() => {
+        botDelayTimerId = null;
+        const totalMs = Math.round(performance.now() - startedAt);
+        window.__lastBotLatencyMs = totalMs;
+        if (typeof console !== 'undefined' && console.debug) {
+            console.debug(`[BotTiming] variant=${current_state?.variant} level=${current_state?.bot_level} worker_ms=${thinkMs ?? '?'} total_ms=${totalMs}`);
+        }
+        if (
+            !current_state ||
+            !current_state.is_client_bot_game ||
+            current_state.status !== 'playing' ||
+            current_state.turn !== current_state.bot_color ||
+            !move
+        ) {
+            return;
+        }
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+                type: 'bot_move',
+                move: move,
+                promotion: promotion || 'Q',
+            }));
+        }
+    }, waitMs);
+}
+
+// Helpers for direct single-thread Stockfish WASM worker (zero SharedArrayBuffer dependency)
+const ST_FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+
+function stFlattenMoves(map) {
+    const out = [];
+    if (!map) return out;
+    if (Array.isArray(map)) return map;
+    for (const k of Object.keys(map)) {
+        if (Array.isArray(map[k])) out.push(...map[k]);
+    }
+    return out;
+}
+
+function stIsAttacked(board, tr, tc, attackerColor) {
+    const byWhite = attackerColor === 'white';
+    const pC = byWhite ? 'P' : 'p', nC = byWhite ? 'N' : 'n', bC = byWhite ? 'B' : 'b';
+    const rC = byWhite ? 'R' : 'r', qC = byWhite ? 'Q' : 'q', kC = byWhite ? 'K' : 'k';
+    const pr = byWhite ? tr + 1 : tr - 1;
+    if (pr >= 0 && pr < 8) {
+        if (tc > 0 && board[pr][tc - 1] === pC) return true;
+        if (tc < 7 && board[pr][tc + 1] === pC) return true;
+    }
+    for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+        const nr = tr + dr, nc = tc + dc;
+        if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && board[nr][nc] === nC) return true;
+    }
+    for (const [dr, dc] of [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]]) {
+        const nr = tr + dr, nc = tc + dc;
+        if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && board[nr][nc] === kC) return true;
+    }
+    for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+        let nr = tr + dr, nc = tc + dc;
+        while (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+            const p = board[nr][nc];
+            if (p) { if (p === rC || p === qC) return true; break; }
+            nr += dr; nc += dc;
+        }
+    }
+    for (const [dr, dc] of [[-1,-1],[-1,1],[1,-1],[1,1]]) {
+        let nr = tr + dr, nc = tc + dc;
+        while (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+            const p = board[nr][nc];
+            if (p) { if (p === bC || p === qC) return true; break; }
+            nr += dr; nc += dc;
+        }
+    }
+    return false;
+}
+
+function stBuildFen(payload) {
+    const variant = payload.variant || 'classic';
+    const turn = payload.turn || 'white';
+    const botColor = payload.bot_color || turn;
+    const board = payload.board.map(r => r.slice());
+    let castlingStr = '-';
+    if (variant === 'fog') {
+        const oppColor = botColor === 'white' ? 'black' : 'white';
+        const oppK = oppColor === 'white' ? 'K' : 'k';
+        let hasOppK = false;
+        const botPieces = [];
+        for (let r = 0; r < 8; r++) {
+            for (let c = 0; c < 8; c++) {
+                if (board[r][c] === oppK) hasOppK = true;
+                const p = board[r][c];
+                if (p && ((botColor === 'white' && p === p.toUpperCase()) || (botColor === 'black' && p === p.toLowerCase()))) {
+                    botPieces.push([r, c]);
+                }
+            }
+        }
+        if (!hasOppK) {
+            let bestSq = null, bestDist = -1;
+            for (let r = 0; r < 8; r++) {
+                for (let c = 0; c < 8; c++) {
+                    if ((!payload.vision_map || !payload.vision_map[r][c]) && board[r][c] === '' && !stIsAttacked(board, r, c, botColor)) {
+                        let minD = 999;
+                        for (const [br, bc] of botPieces) {
+                            const d = Math.abs(br - r) + Math.abs(bc - c);
+                            if (d < minD) minD = d;
+                        }
+                        if (minD > bestDist) { bestDist = minD; bestSq = [r, c]; }
+                    }
+                }
+            }
+            if (!bestSq) return null;
+            board[bestSq[0]][bestSq[1]] = oppK;
+        }
+    } else if (payload.castling_rights) {
+        let cs = '';
+        for (const [color, hr, kC, rC, up] of [['white',7,'K','R',true], ['black',0,'k','r',false]]) {
+            const ri = payload.castling_rights[color];
+            if (!ri) continue;
+            if (!board[hr].includes(kC)) continue;
+            if (variant === 'chess960') {
+                for (const sk of ['kingside', 'queenside']) {
+                    const rc = ri[sk];
+                    if (rc !== null && rc !== undefined && board[hr][rc] === rC) cs += up ? ST_FILES[rc].toUpperCase() : ST_FILES[rc];
+                }
+            } else {
+                if (ri.kingside !== null && ri.kingside !== undefined && board[hr][ri.kingside] === rC) cs += up ? 'K' : 'k';
+                if (ri.queenside !== null && ri.queenside !== undefined && board[hr][ri.queenside] === rC) cs += up ? 'Q' : 'q';
+            }
+        }
+        castlingStr = cs || '-';
+    }
+
+    const rows = [];
+    for (let r = 0; r < 8; r++) {
+        let empty = 0, rowStr = '';
+        for (let c = 0; c < 8; c++) {
+            const p = board[r][c];
+            if (!p) empty++;
+            else { if (empty) { rowStr += String(empty); empty = 0; } rowStr += p; }
+        }
+        if (empty) rowStr += String(empty);
+        rows.push(rowStr);
+    }
+    let boardPart = rows.join('/');
+    if (variant === 'clubhouse' && payload.pockets) {
+        boardPart += `[${(payload.pockets.white || []).map(p => p.toUpperCase()).join('')}${(payload.pockets.black || []).map(p => p.toLowerCase()).join('')}]`;
+    }
+    let epStr = '-';
+    if (Array.isArray(payload.en_passant_target) && payload.en_passant_target.length === 2) {
+        epStr = ST_FILES[payload.en_passant_target[1]] + String(8 - payload.en_passant_target[0]);
+    }
+    return `${boardPart} ${turn === 'white' ? 'w' : 'b'} ${castlingStr} ${epStr} 0 ${Math.max(1, Math.floor((payload.ply_count || 0) / 2) + 1)}`;
+}
+
+function stMatchUciMove(uciStr, legalMoves, variant, turn) {
+    if (!uciStr || uciStr === '(none)') return null;
+    if (uciStr.includes('@')) {
+        const [rawP, sq] = uciStr.split('@');
+        const c = ST_FILES.indexOf(sq[0]), r = 8 - parseInt(sq[1], 10);
+        const expP = turn === 'white' ? rawP.toUpperCase() : rawP.toLowerCase();
+        for (const m of legalMoves) {
+            if (m.from === 'drop' && m.piece === expP && m.to[0] === r && m.to[1] === c) return { move: m, promotion: 'Q' };
+        }
+        return null;
+    }
+    if (uciStr.length < 4) return null;
+    const fc = ST_FILES.indexOf(uciStr[0]), fr = 8 - parseInt(uciStr[1], 10);
+    const tc = ST_FILES.indexOf(uciStr[2]), tr = 8 - parseInt(uciStr[3], 10);
+    const promo = uciStr.length >= 5 && ['Q','R','B','N'].includes(uciStr[4].toUpperCase()) ? uciStr[4].toUpperCase() : 'Q';
+    if (variant === 'chess960') {
+        for (const m of legalMoves) {
+            if (m.is_castling && m.from[0] === fr && m.from[1] === fc && m.rook_from && m.rook_from[0] === tr && m.rook_from[1] === tc) {
+                return { move: m, promotion: promo };
+            }
+        }
+    }
+    for (const m of legalMoves) {
+        if (Array.isArray(m.from) && m.from[0] === fr && m.from[1] === fc && m.to[0] === tr && m.to[1] === tc) {
+            return { move: m, promotion: promo };
+        }
+    }
+    return null;
+}
+
+function stWaitForLine(pred, timeoutMs, label) {
+    return new Promise((resolve, reject) => {
+        let done = false;
+        const t = setTimeout(() => {
+            if (!done) { done = true; fairyStLineHandler = null; reject(new Error(label)); }
+        }, timeoutMs);
+        fairyStLineHandler = (line) => {
+            if (typeof line === 'string' && pred(line)) {
+                if (!done) { done = true; clearTimeout(t); fairyStLineHandler = null; resolve(line); }
+            }
+        };
+    });
+}
+
+async function ensureSingleThreadWorker() {
+    if (fairyStWorker && fairyStReadyPromise) {
+        await fairyStReadyPromise;
+        return fairyStWorker;
+    }
+    fairyStReadyPromise = (async () => {
+        const w = new Worker('/static/fairy-st/stockfish.wasm.js');
+        w.onmessage = (e) => {
+            const line = typeof e.data === 'string' ? e.data : '';
+            if (fairyStLineHandler) fairyStLineHandler(line);
+        };
+        const uciWait = stWaitForLine((l) => l.trim() === 'uciok', 8000, 'Timeout UCI single-thread (uciok)');
+        w.postMessage('uci');
+        await uciWait;
+        const readyWait = stWaitForLine((l) => l.trim() === 'readyok', 5000, 'Timeout UCI single-thread (readyok)');
+        w.postMessage('isready');
+        await readyWait;
+        fairyStWorker = w;
+        return w;
+    })();
+    try {
+        return await fairyStReadyPromise;
+    } catch (err) {
+        fairyStReadyPromise = null;
+        fairyStWorker = null;
+        throw err;
+    }
+}
+
+async function runSingleThreadSearch(reqId, payload) {
+    const t0 = performance.now();
+    const legalMoves = stFlattenMoves(payload.legal_moves);
+    if (!legalMoves.length) return;
+    if (legalMoves.length === 1) {
+        if (reqId === pendingBotReqId) submitClientBotMove(legalMoves[0], 'Q', pendingBotStartTime, 0);
+        return;
+    }
+    const variant = payload.variant || 'classic';
+    const turn = payload.turn || 'white';
+    const level = payload.bot_level || 'amateur';
+
+    if (variant === 'fog') {
+        const oppK = turn === 'white' ? 'k' : 'K';
+        for (const m of legalMoves) {
+            if (payload.board[m.to[0]][m.to[1]] === oppK) {
+                if (reqId === pendingBotReqId) submitClientBotMove(m, 'Q', pendingBotStartTime, 0);
+                return;
+            }
+        }
+    }
+
+    const fen = stBuildFen(payload);
+    if (!fen) throw new Error('FEN invalide pour le moteur single-thread');
+
+    const w = await ensureSingleThreadWorker();
+    const vKey = variant === 'fog' ? 'classic' : variant;
+    if (fairyStLastVariant !== vKey) {
+        if (vKey === 'chess960') {
+            w.postMessage('setoption name UCI_Variant value chess');
+            w.postMessage('setoption name UCI_Chess960 value true');
+        } else if (vKey === 'clubhouse') {
+            w.postMessage('setoption name UCI_Variant value crazyhouse');
+            w.postMessage('setoption name UCI_Chess960 value false');
+        } else {
+            w.postMessage('setoption name UCI_Variant value chess');
+            w.postMessage('setoption name UCI_Chess960 value false');
+        }
+        fairyStLastVariant = vKey;
+    }
+    const lvlMap = {
+        beginner: { skill: 20, movetime: 800, timeout: 4000 },
+        gm: { skill: 16, movetime: 600, timeout: 3500 },
+        im: { skill: 10, movetime: 400, timeout: 3000 },
+        amateur: { skill: 1, movetime: 200, timeout: 2500 },
+    };
+    const cfg = lvlMap[level] || lvlMap.amateur;
+    if (fairyStLastLevel !== level) {
+        w.postMessage(`setoption name Skill Level value ${cfg.skill}`);
+        fairyStLastLevel = level;
+    }
+
+    const readyWait = stWaitForLine((l) => l.trim() === 'readyok', 4000, 'Timeout UCI (readyok)');
+    w.postMessage('isready');
+    await readyWait;
+
+    const bestWait = stWaitForLine((l) => l.startsWith('bestmove '), cfg.timeout, 'Timeout UCI (bestmove)');
+    w.postMessage(`position fen ${fen}`);
+    w.postMessage(`go movetime ${cfg.movetime}`);
+    const line = await bestWait;
+    const uciMove = line.trim().split(/\s+/)[1] || null;
+    const matched = stMatchUciMove(uciMove, legalMoves, variant, turn);
+    if (!matched) throw new Error(`Coup UCI non reconnu (${uciMove})`);
+    if (reqId === pendingBotReqId) {
+        submitClientBotMove(matched.move, matched.promotion, pendingBotStartTime, Math.round(performance.now() - t0));
+    }
+}
+
+function shouldUseThreadedFairyWorker() {
+    return (
+        !forceSingleThreadWasm &&
+        typeof SharedArrayBuffer !== 'undefined' &&
+        Boolean(window.crossOriginIsolated)
+    );
+}
+
+function ensureFairyWorker() {
+    if (window.location.protocol === 'file:') {
+        showEngineError('Erreur moteur IA : Fairy-Stockfish non chargé (ouvrez http://127.0.0.1:8000 au lieu de file://)');
+        return null;
+    }
+    if (!shouldUseThreadedFairyWorker()) {
+        return null;
+    }
+    if (fairyWorker) return fairyWorker;
+    try {
+        fairyWorker = new Worker('/fairy_worker.js');
+    } catch (err) {
+        console.warn('Worker NNUE indisponible, bascule vers Stockfish WASM single-thread :', err);
+        forceSingleThreadWasm = true;
+        fairyWorker = null;
+        return null;
+    }
+    fairyWorker.onerror = (err) => {
+        console.error('Erreur worker fairy_worker.js :', err);
+        try { fairyWorker.terminate(); } catch (_) {}
+        fairyWorker = null;
+        forceSingleThreadWasm = true;
+        if (current_state && current_state.is_client_bot_game && current_state.bot_turn_payload) {
+            const reqId = pendingBotReqId;
+            runSingleThreadSearch(reqId, current_state.bot_turn_payload).catch((stErr) => {
+                showEngineError(`Erreur moteur IA : Fairy-Stockfish non chargé (${stErr.message || stErr})`);
+            });
+        } else {
+            showEngineError('Erreur moteur IA : Fairy-Stockfish non chargé');
+        }
+    };
+    fairyWorker.onmessage = (event) => {
+        const msg = event.data || {};
+        if (msg.type === 'engine_ready') {
+            clearEngineError();
+            return;
+        }
+        if (msg.type === 'engine_error') {
+            console.error(msg.error);
+            if (!forceSingleThreadWasm && current_state && current_state.is_client_bot_game && current_state.bot_turn_payload && msg.requestId === pendingBotReqId) {
+                forceSingleThreadWasm = true;
+                try { fairyWorker.terminate(); } catch (_) {}
+                fairyWorker = null;
+                runSingleThreadSearch(msg.requestId, current_state.bot_turn_payload).catch((stErr) => {
+                    showEngineError(`Erreur moteur IA : Fairy-Stockfish non chargé (${stErr.message || stErr})`);
+                });
+                return;
+            }
+            showEngineError(msg.error || 'Erreur moteur IA : Fairy-Stockfish non chargé');
+            return;
+        }
+        if (msg.type !== 'best_move') return;
+        if (msg.requestId !== pendingBotReqId) return;
+        submitClientBotMove(msg.move, msg.promotion || 'Q', msg._startedAt || pendingBotStartTime, msg.thinkMs);
+    };
+    return fairyWorker;
+}
+
+let pendingBotStartTime = 0;
+
+function maybeDispatchClientBotTurn(state) {
+    if (!state || !state.is_client_bot_game || !state.bot_turn_payload) {
+        cancelPendingClientBotMove();
+        return;
+    }
+    if (window.location.protocol === 'file:') {
+        showEngineError('Erreur moteur IA : Fairy-Stockfish non chargé (ouvrez http://127.0.0.1:8000 au lieu de file://)');
+        return;
+    }
+    const payload = state.bot_turn_payload;
+    const key = `${game_room}_${payload.ply_count}_${payload.turn}_${JSON.stringify(state.last_move || null)}`;
+    if (key === pendingBotKey) return;
+
+    cancelPendingClientBotMove();
+    pendingBotKey = key;
+    const reqId = pendingBotReqId;
+    pendingBotStartTime = performance.now();
+
+    const worker = ensureFairyWorker();
+    if (worker) {
+        worker.postMessage({
+            type: 'compute_move',
+            requestId: reqId,
+            payload: payload,
+        });
+    } else {
+        runSingleThreadSearch(reqId, payload).catch((err) => {
+            showEngineError(`Erreur moteur IA : Fairy-Stockfish non chargé (${err && err.message ? err.message : err})`);
+        });
+    }
+}
 
 function syncCreateButtonLabel() {
     const createBtn = document.getElementById('create-game-btn');
     const variant = document.getElementById('variant-select')?.value;
-    const oppMode = document.getElementById('bataille-opponent-select')?.value;
+    const oppSelect = document.getElementById('bataille-opponent-select');
+    const oppMode = oppSelect?.value;
+    const levelWrapper = document.getElementById('bot-level-wrapper');
+    const amateurPreview = document.getElementById('amateur-bot-preview-avatar');
+    const botOpt = oppSelect?.querySelector('option[value="bot_1200"]');
+
+    if (botOpt) {
+        botOpt.innerText = CLIENT_BOT_VARIANTS.includes(variant)
+            ? 'Solo vs Bot'
+            : 'Solo vs Bot (Amateur ~1200 Elo)';
+    }
+    if (levelWrapper) {
+        levelWrapper.classList.toggle('hidden', !(CLIENT_BOT_VARIANTS.includes(variant) && oppMode === 'bot_1200'));
+    }
+    if (amateurPreview) {
+        const showAmateurAvatar = !CLIENT_BOT_VARIANTS.includes(variant) && BOT_SUPPORTED_VARIANTS.includes(variant) && oppMode === 'bot_1200';
+        amateurPreview.classList.toggle('hidden', !showAmateurAvatar);
+    }
     if (!createBtn) return;
     if (BOT_SUPPORTED_VARIANTS.includes(variant) && oppMode === 'bot_1200') {
         createBtn.innerText = 'Jouer contre le Bot';
@@ -457,6 +1255,11 @@ function updateLobbyDemo(variant) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    if (window.location.protocol === 'file:') {
+        const warnEl = document.getElementById('file-protocol-warning');
+        if (warnEl) warnEl.classList.remove('hidden');
+        console.error('index.html a été ouvert via file://. Lancez "python app.py" puis ouvrez http://127.0.0.1:8000.');
+    }
     initUI();
     if (game_room && player_color) joinGame(game_room, player_color);
 });
@@ -472,6 +1275,15 @@ function initUI() {
     if (batailleOpponentSelect) {
         batailleOpponentSelect.addEventListener('change', syncCreateButtonLabel);
     }
+    const botLevelSelect = document.getElementById('bot-level-select');
+    if (botLevelSelect) {
+        botLevelSelect.addEventListener('change', updateMenuBotPreview);
+    }
+    const colorSelect = document.getElementById('color-select');
+    if (colorSelect) {
+        colorSelect.addEventListener('change', updateMenuBotPreview);
+    }
+    updateMenuBotPreview();
 
     ['sound-toggle-header-btn', 'sound-toggle-lobby-btn', 'sound-toggle-btn'].forEach(id => {
         const btn = document.getElementById(id);
@@ -483,9 +1295,10 @@ function initUI() {
         const chosenColor = document.getElementById('color-select').value;
         const clockVal = variant === 'clash_chess' ? '0' : (document.getElementById('clock-select')?.value || '0');
         const isBot = BOT_SUPPORTED_VARIANTS.includes(variant) && document.getElementById('bataille-opponent-select')?.value === 'bot_1200';
+        const botLevel = document.getElementById('bot-level-select')?.value || 'amateur';
         try {
             const response = await fetch(
-                `${API_URL}/create_room?variant=${encodeURIComponent(variant)}&color=${encodeURIComponent(chosenColor)}&clock=${encodeURIComponent(clockVal)}&lobby=${isBot ? 'false' : 'true'}&bot=${isBot ? 'true' : 'false'}`,
+                `${API_URL}/create_room?variant=${encodeURIComponent(variant)}&color=${encodeURIComponent(chosenColor)}&clock=${encodeURIComponent(clockVal)}&lobby=${isBot ? 'false' : 'true'}&bot=${isBot ? 'true' : 'false'}&bot_level=${encodeURIComponent(botLevel)}`,
                 { method: 'POST' }
             );
             const data = await response.json();
@@ -558,6 +1371,7 @@ function initUI() {
 
     document.querySelectorAll('.rematch-color-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
+            resetEndgameAnimation(false);
             const chosenColor = e.currentTarget.dataset.rematchColor;
             if (ws && ws.readyState === WebSocket.OPEN && chosenColor) {
                 ws.send(JSON.stringify({ type: 'rematch_choose_color', color: chosenColor }));
@@ -566,6 +1380,7 @@ function initUI() {
     });
 
     document.getElementById('rematch-btn').addEventListener('click', () => {
+        resetEndgameAnimation(false);
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'request_rematch' }));
         }
@@ -640,6 +1455,25 @@ function initUI() {
 }
 
 function leaveSession() {
+    resetEndgameAnimation();
+    cancelPendingClientBotMove();
+    clearEngineError();
+    if (fairyWorker) {
+        try {
+            fairyWorker.terminate();
+        } catch (e) {}
+        fairyWorker = null;
+    }
+    if (fairyStWorker) {
+        try {
+            fairyStWorker.terminate();
+        } catch (e) {}
+        fairyStWorker = null;
+        fairyStReadyPromise = null;
+        fairyStLineHandler = null;
+        fairyStLastVariant = null;
+        fairyStLastLevel = null;
+    }
     if (ws && ws.readyState === WebSocket.OPEN) {
         try {
             ws.close();
@@ -653,6 +1487,7 @@ function leaveSession() {
 }
 
 function renderLobby(state) {
+    resetEndgameAnimation();
     if (clashModeActive) {
         exitClashMode();
     }
@@ -905,6 +1740,8 @@ function joinGame(room_id, color) {
 
         updateCountdownUI(current_state);
         updateRematchUI(current_state);
+        updateBotOpponentUI(current_state);
+        updateEndgameAnimation(current_state);
 
         if (current_state.variant === 'clash_chess' && current_state.clash) {
             document.getElementById('history-nav-bar').classList.add('hidden');
@@ -957,6 +1794,22 @@ function joinGame(room_id, color) {
 
         updateStatus();
         renderBoard();
+        if (current_state.is_client_bot_game) {
+            if (window.location.protocol !== 'file:') {
+                const w = ensureFairyWorker();
+                if (w) {
+                    w.postMessage({ type: 'warmup' });
+                } else {
+                    ensureSingleThreadWorker().catch((err) => {
+                        showEngineError(`Erreur moteur IA : Fairy-Stockfish non chargé (${err.message || err})`);
+                    });
+                }
+            }
+            maybeDispatchClientBotTurn(current_state);
+        } else {
+            cancelPendingClientBotMove();
+            clearEngineError();
+        }
     };
     ws.onclose = () => {
         document.getElementById('status-message').innerText = "Déconnecté. Rafraîchissez pour reconnecter.";
@@ -1020,7 +1873,9 @@ function updateStatus() {
     const myTurn = current_state.turn === player_color;
     let msg = myTurn
         ? "C'est à vous de jouer"
-        : (current_state.is_bot_game ? "Réflexion du Bot (1200 Elo)..." : "Tour de l'adversaire");
+        : (current_state.is_client_bot_game
+            ? "Réflexion du Bot..."
+            : (current_state.is_bot_game ? "Réflexion du Bot (1200 Elo)..." : "Tour de l'adversaire"));
     
     if (current_state.variant === 'bataille') {
         if (!current_state.bataille_ready[player_color]) msg = "Phase de placement !";
@@ -1573,6 +2428,15 @@ function getLiveClashEnergy() {
 function handleClashStateUpdate(state) {
     if (!clashModeActive) {
         enterClashMode();
+    } else if (clashSnapshot && state.clash && state.clash.tick < clashSnapshot.tick) {
+        seenClashEventIds.clear();
+        clashParticles = [];
+        clashShockwaves = [];
+        clashEnergyLastWhole = null;
+        clashEnergySparks = [];
+        clashCardWasAffordable = { p: null, n: null, b: null, r: null, q: null };
+        selectedClashDeckPiece = null;
+        selectedClashPieceId = null;
     }
     clashSnapshot = state.clash;
     clashSnapshotTime = performance.now();
@@ -1640,7 +2504,9 @@ function handleClashStateUpdate(state) {
     } else {
         goEl.classList.add('hidden');
         if (!clashSnapshot.started) {
-            statusEl.innerText = "En attente du second joueur...";
+            statusEl.innerText = state.is_bot_game
+                ? "Préparez-vous — Combat contre le Bot Amateur !"
+                : "En attente du second joueur...";
         } else if (selectedClashDeckPiece) {
             statusEl.innerText = "Cliquez une case vide dans votre moitié de terrain";
         } else {
