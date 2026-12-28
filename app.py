@@ -780,6 +780,28 @@ class GameRoom:
 rooms = {}
 
 
+async def send_clash_rejection(
+    room: GameRoom,
+    color: str,
+    action: str,
+    reason: str,
+    message: str,
+) -> None:
+    """Send an explicit rejection notice only to the player whose Clash action failed."""
+    ws = room.players.get(color)
+    if not ws:
+        return
+    try:
+        await ws.send_text(json.dumps({
+            'type': 'clash_action_rejected',
+            'action': action,
+            'reason': reason,
+            'message': message,
+        }))
+    except Exception:
+        pass
+
+
 async def run_clash_loop(room: GameRoom):
     """Server-authoritative real-time tick loop (>= 30 ticks/sec) for Clash Chess."""
     loop_interval = min(TICK_INTERVAL, 1.0 / 40.0)
@@ -806,6 +828,14 @@ async def run_clash_loop(room: GameRoom):
             last_time = now
 
             room.clash_engine.tick(dt)
+            for rej in room.clash_engine.pop_rejected_actions():
+                await send_clash_rejection(
+                    room,
+                    rej['color'],
+                    rej['action'],
+                    rej.get('reason') or 'rejected',
+                    rej.get('message') or 'Action refusée.',
+                )
             step_clash_bot_in_room(room)
             room.status = room.clash_engine.status
             room.winner = room.clash_engine.winner
@@ -1378,44 +1408,91 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                 continue
 
             if room.variant == 'clash_chess' and room.clash_engine:
-                if msg_type == 'clash_spawn':
-                    if room.is_in_countdown():
+                if msg_type in ('clash_spawn', 'clash_move', 'clash_promote'):
+                    if msg_type in ('clash_spawn', 'clash_move') and room.is_in_countdown():
+                        await send_clash_rejection(
+                            room,
+                            active_color,
+                            msg_type,
+                            'countdown',
+                            'Patientez jusqu’à la fin du compte à rebours.',
+                        )
                         continue
-                    piece_type = message.get('piece')
-                    try:
-                        row = int(message.get('row'))
-                        col = int(message.get('col'))
-                    except (TypeError, ValueError):
-                        continue
-                    if isinstance(piece_type, str) and room.clash_engine.spawn_piece(
-                        active_color, piece_type, row, col
-                    ):
-                        await broadcast_state(room)
-                elif msg_type == 'clash_move':
-                    if room.is_in_countdown():
-                        continue
-                    piece_id = message.get('piece_id')
-                    to_pos = message.get('to')
-                    if (
-                        isinstance(piece_id, str)
-                        and isinstance(to_pos, list)
-                        and len(to_pos) == 2
-                    ):
+                    valid_payload = True
+                    payload = {}
+                    if msg_type == 'clash_spawn':
+                        piece_type = message.get('piece')
                         try:
-                            tr = int(to_pos[0])
-                            tc = int(to_pos[1])
+                            row = int(message.get('row'))
+                            col = int(message.get('col'))
                         except (TypeError, ValueError):
-                            continue
-                        if room.clash_engine.move_piece(active_color, piece_id, tr, tc):
-                            await broadcast_state(room)
-                elif msg_type == 'clash_promote':
-                    piece_id = message.get('piece_id')
-                    chosen = message.get('piece')
-                    if isinstance(piece_id, str) and isinstance(chosen, str):
-                        if room.clash_engine.promote_piece(active_color, piece_id, chosen):
+                            valid_payload = False
+                        else:
+                            if isinstance(piece_type, str):
+                                payload = {'piece': piece_type, 'row': row, 'col': col}
+                            else:
+                                valid_payload = False
+                    elif msg_type == 'clash_move':
+                        piece_id = message.get('piece_id')
+                        to_pos = message.get('to')
+                        if (
+                            isinstance(piece_id, str)
+                            and isinstance(to_pos, list)
+                            and len(to_pos) == 2
+                        ):
+                            try:
+                                tr = int(to_pos[0])
+                                tc = int(to_pos[1])
+                            except (TypeError, ValueError):
+                                valid_payload = False
+                            else:
+                                payload = {'piece_id': piece_id, 'to': [tr, tc]}
+                        else:
+                            valid_payload = False
+                    elif msg_type == 'clash_promote':
+                        piece_id = message.get('piece_id')
+                        chosen = message.get('piece')
+                        if isinstance(piece_id, str) and isinstance(chosen, str):
+                            payload = {'piece_id': piece_id, 'piece': chosen}
+                        else:
+                            valid_payload = False
+
+                    if not valid_payload:
+                        await send_clash_rejection(
+                            room,
+                            active_color,
+                            msg_type,
+                            'invalid_payload',
+                            'Paramètres de commande invalides.',
+                        )
+                        continue
+
+                    room.clash_engine.enqueue_action(active_color, msg_type, payload)
+                    if room.clash_task is None or room.clash_task.done():
+                        results = room.clash_engine.process_input_queue()
+                        any_ok = any(res['ok'] for res in results)
+                        for rej in room.clash_engine.pop_rejected_actions():
+                            await send_clash_rejection(
+                                room,
+                                rej['color'],
+                                rej['action'],
+                                rej.get('reason') or 'rejected',
+                                rej.get('message') or 'Action refusée.',
+                            )
+                        if any_ok:
                             await broadcast_state(room)
                 elif msg_type == 'resign':
                     if room.clash_engine.status != 'game_over':
+                        if room.clash_engine.input_queue:
+                            room.clash_engine.process_input_queue()
+                            for rej in room.clash_engine.pop_rejected_actions():
+                                await send_clash_rejection(
+                                    room,
+                                    rej['color'],
+                                    rej['action'],
+                                    rej.get('reason') or 'rejected',
+                                    rej.get('message') or 'Action refusée.',
+                                )
                         room.clash_engine.resign(active_color)
                         room.status = room.clash_engine.status
                         room.winner = room.clash_engine.winner

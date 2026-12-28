@@ -766,5 +766,140 @@ class TestClashChessServerIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(p.color == 'black' and p.piece_type == 'p' for p in room.clash_engine.pieces))
 
 
+class TestClashChessQueueAndKingCollisions(unittest.TestCase):
+    def test_simultaneous_clicks_both_players_move_via_input_queue(self):
+        """Both players enqueue valid moves for the same tick; both become MOVING and invalid orders reject cleanly."""
+        engine = ClashChessEngine()
+        engine.start()
+        engine.energy['white'] = 10.0
+        engine.energy['black'] = 10.0
+
+        wk = next(p for p in engine.pieces if p.color == 'white' and p.piece_type == 'k')
+        bk = next(p for p in engine.pieces if p.color == 'black' and p.piece_type == 'k')
+        br = engine.spawn_piece('black', 'r', 0, 0)
+        self.assertIsNotNone(br)
+        br.state = 'ACTIVE'
+        br.state_timer = 0.0
+        engine.energy['white'] = 10.0
+        engine.energy['black'] = 10.0
+
+        engine.enqueue_action('white', 'clash_move', {'piece_id': wk.id, 'to': [6, 4]})
+        engine.enqueue_action('black', 'clash_move', {'piece_id': bk.id, 'to': [1, 4]})
+
+        dt = 1.0 / 30.0
+        engine.tick(dt)
+        self.assertEqual(engine.pop_rejected_actions(), [])
+        self.assertEqual(wk.state, 'MOVING')
+        self.assertEqual(bk.state, 'MOVING')
+        self.assertEqual((wk.target_r, wk.target_c), (6, 4))
+        self.assertEqual((bk.target_r, bk.target_c), (1, 4))
+        self.assertAlmostEqual(engine.energy['white'], 10.0 - MOVE_COSTS['k'] + 0.5 * dt, places=5)
+        self.assertAlmostEqual(engine.energy['black'], 10.0 - MOVE_COSTS['k'] + 0.5 * dt, places=5)
+
+        # Invalid white command on the same tick must reject explicitly without blocking black's valid command.
+        engine.enqueue_action('white', 'clash_move', {'piece_id': wk.id, 'to': [5, 4]})
+        engine.enqueue_action('black', 'clash_move', {'piece_id': br.id, 'to': [2, 0]})
+        engine.tick(dt)
+
+        rejected = engine.pop_rejected_actions()
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0]['color'], 'white')
+        self.assertEqual(rejected[0]['action'], 'clash_move')
+        self.assertEqual(rejected[0]['reason'], 'piece_not_active')
+        self.assertTrue(rejected[0]['message'])
+        self.assertEqual(br.state, 'MOVING')
+        self.assertEqual((br.target_r, br.target_c), (2, 0))
+
+    def test_fleeing_bishop_does_not_kill_attacking_king(self):
+        """When the White King chases a Black Bishop that flees away on the same diagonal, grazing does not kill the King."""
+        engine = ClashChessEngine()
+        engine.start()
+        engine.energy['white'] = 20.0
+        engine.energy['black'] = 20.0
+
+        wk = next(p for p in engine.pieces if p.color == 'white' and p.piece_type == 'k')
+        wk.row, wk.col, wk.x, wk.y = 4, 4, 4.0, 4.0
+        bb = engine.spawn_piece('black', 'b', 3, 3)
+        self.assertIsNotNone(bb)
+        bb.state = 'ACTIVE'
+        bb.state_timer = 0.0
+
+        self.assertTrue(engine.move_piece('white', wk.id, 3, 3))
+        # Position King close enough so hitboxes overlap right as the Bishop flees away.
+        wk.move_elapsed = 0.7 * wk.move_duration
+        wk.x = wk.start_c + (wk.target_c - wk.start_c) * 0.7
+        wk.y = wk.start_r + (wk.target_r - wk.start_r) * 0.7
+
+        self.assertTrue(engine.move_piece('black', bb.id, 1, 1))
+        self.assertLessEqual(((wk.x - bb.x) ** 2 + (wk.y - bb.y) ** 2) ** 0.5, 0.45)
+
+        for _ in range(40):
+            engine.tick(1.0 / 30.0)
+
+        self.assertEqual(engine.status, 'playing')
+        self.assertIsNone(engine.winner)
+        self.assertTrue(any(p.id == wk.id for p in engine.pieces))
+
+    def test_late_king_dodge_against_approaching_rook_kills_king(self):
+        """No invincibility frames: if Rook A is almost on the King when it starts dodging, the King dies on impact."""
+        engine = ClashChessEngine()
+        engine.start()
+        engine.energy['white'] = 20.0
+        engine.energy['black'] = 20.0
+
+        wk = next(p for p in engine.pieces if p.color == 'white' and p.piece_type == 'k')
+        wk.row, wk.col, wk.x, wk.y = 4, 4, 4.0, 4.0
+        br = engine.spawn_piece('black', 'r', 2, 4)
+        self.assertIsNotNone(br)
+        br.state = 'ACTIVE'
+        br.state_timer = 0.0
+
+        self.assertTrue(engine.move_piece('black', br.id, 4, 4))
+        # Advance until Rook A is ~0.2s away from impact on (4, 4).
+        for _ in range(18):
+            engine.tick(1.0 / 30.0)
+        self.assertEqual(engine.status, 'playing')
+        self.assertGreater(br.y, 3.0)
+        self.assertLess(br.y, 3.7)
+
+        # King tries to dodge sideways too late.
+        self.assertTrue(engine.move_piece('white', wk.id, 4, 5))
+        for _ in range(25):
+            engine.tick(1.0 / 30.0)
+            if engine.status == 'game_over':
+                break
+
+        self.assertEqual(engine.status, 'game_over')
+        self.assertEqual(engine.winner, 'black')
+        self.assertEqual(engine.win_reason, 'king_captured')
+
+    def test_anticipated_rook_interception_on_new_file_kills_king(self):
+        """King dodges sideways onto file 5 and collides with Rook B sent down file 5; King dies immediately."""
+        engine = ClashChessEngine()
+        engine.start()
+        engine.energy['white'] = 20.0
+        engine.energy['black'] = 20.0
+
+        wk = next(p for p in engine.pieces if p.color == 'white' and p.piece_type == 'k')
+        wk.row, wk.col, wk.x, wk.y = 4, 4, 4.0, 4.0
+        br = engine.spawn_piece('black', 'r', 2, 5)
+        self.assertIsNotNone(br)
+        br.state = 'ACTIVE'
+        br.state_timer = 0.0
+
+        # Rook B heads down column 5 (never aimed at the King's starting square (4, 4)).
+        self.assertTrue(engine.move_piece('black', br.id, 6, 5))
+        self.assertTrue(engine.move_piece('white', wk.id, 4, 5))
+
+        for _ in range(40):
+            engine.tick(1.0 / 30.0)
+            if engine.status == 'game_over':
+                break
+
+        self.assertEqual(engine.status, 'game_over')
+        self.assertEqual(engine.winner, 'black')
+        self.assertEqual(engine.win_reason, 'king_captured')
+
+
 if __name__ == '__main__':
     unittest.main()

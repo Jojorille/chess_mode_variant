@@ -157,6 +157,7 @@ button.danger-btn:hover {
 
 /* Sélecteur d'adversaire, couleur & pendule dans le menu */
 #bataille-mode-wrapper,
+#bot-level-wrapper,
 #color-select-wrapper,
 #clock-select-wrapper {
     display: flex;
@@ -1483,25 +1484,136 @@ button.danger-btn:hover {
     border-color: rgba(56, 189, 248, 0.5);
 }
 
+@media (min-width: 768px) {
+    #app-container:has(#game-area:not(.hidden)) {
+        max-width: 690px;
+    }
+}
+
+.opponent-stage {
+    position: relative;
+    width: min(100%, 480px, 53dvh);
+    margin: 0 auto;
+}
+
+#app-container.clash-mode .opponent-stage {
+    width: min(100%, 450px, 44dvh);
+}
+
+.bot-opponent-row {
+    position: absolute;
+    right: calc(100% + 12px);
+    top: 0;
+    width: 80px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    z-index: 2;
+}
+
 .player-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    max-width: 480px;
-    width: 100%;
+    width: min(100%, 480px, 53dvh);
     margin: 0 auto;
+    box-sizing: border-box;
+}
+
+.opponent-stage .player-bar {
+    width: 100%;
+}
+
+#app-container.clash-mode .player-bar {
+    width: min(100%, 450px, 44dvh);
 }
 
 .player-bar .pocket {
     flex: 1;
+    width: 100%;
     min-height: 36px;
     padding: 4px 6px;
+    box-sizing: border-box;
 }
 
 .player-bar .pocket-piece {
     width: 28px;
     height: 28px;
+}
+
+.bot-opponent-badge {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+}
+
+.bot-avatar-img {
+    width: 76px;
+    height: 76px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid #94a3b8;
+    background: #e2e8f0;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
+    box-sizing: border-box;
+    flex-shrink: 0;
+    display: block;
+}
+
+.bot-avatar-mini {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid #94a3b8;
+    background: #e2e8f0;
+    flex-shrink: 0;
+    display: block;
+}
+
+.bot-opponent-name {
+    margin-bottom: 6px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    line-height: 1.15;
+    text-align: center;
+    color: var(--text-primary, #1e293b);
+    word-break: break-word;
+}
+
+@media (max-width: 767px) {
+    .bot-opponent-row {
+        position: static;
+        width: 100%;
+        margin: 2px 0 4px;
+        align-items: flex-start;
+    }
+
+    .bot-opponent-badge {
+        display: inline-flex;
+        flex-direction: row-reverse;
+        align-items: center;
+        gap: 8px;
+        width: auto;
+        padding: 3px 10px 3px 3px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.14);
+        border: 1px solid rgba(148, 163, 184, 0.45);
+    }
+
+    .bot-avatar-img {
+        width: 40px;
+        height: 40px;
+        box-shadow: none;
+    }
+
+    .bot-opponent-name {
+        margin-bottom: 0;
+        font-size: 0.85rem;
+        white-space: nowrap;
+    }
 }
 
 .chess-clock {
@@ -1789,4 +1901,565 @@ button.danger-btn:hover {
     color: var(--text-secondary);
     text-align: center;
     line-height: 1.5;
+}
+
+.clash-status-reject {
+    color: #f87171 !important;
+    text-shadow: 0 0 10px rgba(248, 113, 113, 0.5);
+    transition: color 0.15s ease;
+}
+
+/* =========================================================================
+   ANIMATIONS DE FIN DE PARTIE (VICTOIRE / DÉFAITE — 60 FPS CSS/SVG)
+   ========================================================================= */
+
+#board-container #chessboard,
+#board-container #clash-pieces-layer,
+#board-container #clash-fx-canvas {
+    transition: filter 0.6s ease;
+}
+
+#board-container.board-defeat-gray #chessboard,
+#board-container.board-defeat-gray #clash-pieces-layer,
+#board-container.board-defeat-gray #clash-fx-canvas {
+    filter: grayscale(100%) brightness(0.65);
+}
+
+.endgame-fx-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 26;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    overflow: visible;
+    user-select: none;
+}
+
+.endgame-fx-title-wrap {
+    position: relative;
+    z-index: 5;
+    display: inline-grid;
+    place-items: center;
+    margin-bottom: 16px;
+    padding: 4px 10px;
+}
+
+.endgame-fx-title {
+    position: relative;
+    z-index: 2;
+    font-size: clamp(1.9rem, 6.2vw, 2.6rem);
+    font-weight: 900;
+    letter-spacing: 0.14em;
+    line-height: 1;
+    text-transform: uppercase;
+    text-align: center;
+    opacity: 0;
+    transform: translateY(-16px) scale(0.84);
+    transition: opacity 0.12s ease 0.12s;
+    will-change: transform, opacity, background-position;
+}
+
+.endgame-fx-overlay.is-victory .endgame-fx-title {
+    background-image: linear-gradient(
+        110deg,
+        #92400e 0%,
+        #f59e0b 20%,
+        #fef08a 40%,
+        #ffffff 50%,
+        #f59e0b 60%,
+        #b45309 80%,
+        #fde047 100%
+    );
+    background-size: 240% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-stroke: 1px rgba(120, 53, 15, 0.55);
+    filter: drop-shadow(0 0 12px rgba(250, 204, 21, 0.85))
+            drop-shadow(0 3px 8px rgba(0, 0, 0, 0.72));
+}
+
+.endgame-fx-overlay.is-victory.is-arrived .endgame-fx-title {
+    animation:
+        victoryTitlePop 0.52s cubic-bezier(0.22, 1, 0.36, 1) 0.18s forwards,
+        victoryGoldShimmer 2.4s linear 0.45s infinite;
+}
+
+.endgame-fx-overlay.is-defeat .endgame-fx-title {
+    background-image: linear-gradient(180deg, #ff6b6b 0%, #dc2626 48%, #7f1d1d 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-stroke: 1.5px #2a0404;
+    filter: drop-shadow(0 0 14px rgba(220, 38, 38, 0.92))
+            drop-shadow(0 4px 10px rgba(0, 0, 0, 0.88));
+}
+
+.endgame-fx-overlay.is-defeat.is-arrived .endgame-fx-title {
+    animation: defeatTitleSlam 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.2s forwards;
+}
+
+.endgame-fx-medallion-stage {
+    position: relative;
+    width: 156px;
+    height: 156px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.endgame-fx-overlay.has-blender-anim .endgame-fx-medallion-stage,
+.endgame-fx-overlay.has-blender-anim .endgame-fx-icon-wrap {
+    width: 168px;
+    height: 168px;
+    aspect-ratio: 1 / 1;
+}
+
+.endgame-fx-icon-wrap {
+    position: relative;
+    z-index: 3;
+    width: 156px;
+    height: 156px;
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    opacity: 0;
+    transform: translate(var(--fx-start-x, 0px), var(--fx-start-y, -110px)) scale(var(--fx-start-scale, 0.48));
+    transition:
+        transform 0.6s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.32s ease;
+    will-change: transform, opacity;
+}
+
+.endgame-fx-overlay.has-blender-anim .endgame-fx-icon-wrap {
+    border-radius: 50%;
+    overflow: hidden;
+    box-sizing: border-box;
+    border: 3.5px solid rgba(220, 38, 38, 0.92);
+    background: radial-gradient(
+        circle at 50% 38%,
+        rgba(30, 14, 42, 0.32) 0%,
+        rgba(12, 6, 22, 0.72) 72%,
+        rgba(45, 8, 22, 0.94) 100%
+    );
+    box-shadow:
+        0 0 26px rgba(220, 38, 38, 0.88),
+        0 0 56px rgba(88, 28, 135, 0.70),
+        0 10px 28px rgba(0, 0, 0, 0.82);
+}
+
+.endgame-fx-overlay.has-blender-anim .endgame-fx-icon-wrap::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 4;
+    background:
+        radial-gradient(
+            circle at 50% 42%,
+            rgba(0, 0, 0, 0) 54%,
+            rgba(15, 4, 24, 0.50) 82%,
+            rgba(185, 28, 28, 0.45) 100%
+        ),
+        linear-gradient(
+            180deg,
+            rgba(255, 255, 255, 0.10) 0%,
+            rgba(0, 0, 0, 0) 22%,
+            rgba(0, 0, 0, 0) 68%,
+            rgba(12, 3, 18, 0.86) 93%,
+            rgba(220, 38, 38, 0.52) 100%
+        );
+    box-shadow:
+        inset 0 -10px 18px rgba(10, 2, 16, 0.84),
+        inset 0 0 14px rgba(220, 38, 38, 0.45);
+}
+
+.endgame-fx-overlay.is-arrived .endgame-fx-icon-wrap {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+}
+
+.endgame-fx-avatar {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+    box-sizing: border-box;
+    background: #1e293b;
+    transition: opacity 0.14s ease;
+}
+
+.endgame-fx-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+    display: block;
+    background: transparent;
+    pointer-events: none;
+    border: none;
+    outline: none;
+}
+
+.endgame-fx-overlay.is-defeat .endgame-fx-avatar.is-blender-webp {
+    border: none;
+    border-radius: 50%;
+    object-fit: cover;
+    background: transparent;
+    box-shadow: none;
+}
+
+.endgame-fx-overlay.is-victory .endgame-fx-avatar {
+    border: 4px solid #fde047;
+    box-shadow:
+        0 0 24px rgba(250, 204, 21, 0.82),
+        0 0 54px rgba(245, 158, 11, 0.52),
+        0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.endgame-fx-overlay.is-defeat .endgame-fx-avatar {
+    border: 4px solid #dc2626;
+    box-shadow:
+        0 0 26px rgba(220, 38, 38, 0.85),
+        0 0 56px rgba(88, 28, 135, 0.68),
+        0 10px 28px rgba(0, 0, 0, 0.78);
+}
+
+/* --- VICTOIRE : Rayonnement doré rotatif & scintillements --- */
+
+.endgame-victory-rays {
+    position: absolute;
+    z-index: 1;
+    width: 280px;
+    height: 280px;
+    top: 50%;
+    left: 50%;
+    margin-top: -140px;
+    margin-left: -140px;
+    opacity: 0;
+    transform: scale(0.55) rotate(0deg);
+    transition: opacity 0.55s ease 0.2s, transform 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.18s;
+    will-change: transform, opacity;
+}
+
+.endgame-fx-overlay.is-victory.is-arrived .endgame-victory-rays {
+    opacity: 0.95;
+    transform: scale(1) rotate(0deg);
+    animation: spinClockwise 12s linear infinite;
+}
+
+.endgame-victory-halo {
+    position: absolute;
+    z-index: 2;
+    width: 196px;
+    height: 196px;
+    border-radius: 50%;
+    background: radial-gradient(
+        circle,
+        rgba(254, 240, 138, 0.62) 0%,
+        rgba(245, 158, 11, 0.34) 48%,
+        rgba(245, 158, 11, 0) 75%
+    );
+    opacity: 0;
+    transform: scale(0.7);
+    transition: opacity 0.45s ease 0.22s;
+    will-change: transform, opacity;
+}
+
+.endgame-fx-overlay.is-victory.is-arrived .endgame-victory-halo {
+    opacity: 1;
+    animation: victoryHaloPulse 2.6s ease-in-out infinite;
+}
+
+.endgame-victory-sparkles {
+    position: absolute;
+    z-index: 4;
+    width: 220px;
+    height: 220px;
+    top: 50%;
+    left: 50%;
+    margin-top: -110px;
+    margin-left: -110px;
+    opacity: 0;
+    transition: opacity 0.4s ease 0.35s;
+}
+
+.endgame-fx-overlay.is-victory.is-arrived .endgame-victory-sparkles {
+    opacity: 1;
+}
+
+.endgame-spark {
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    fill: #fef9c3;
+    filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.95));
+    opacity: 0;
+    will-change: transform, opacity;
+}
+
+.endgame-fx-overlay.is-victory.is-arrived .endgame-spark {
+    animation: victorySparkle 1.8s ease-in-out infinite;
+}
+
+.endgame-spark.spark-1 { top: 8px; left: 96px; width: 18px; height: 18px; animation-delay: 0.05s; }
+.endgame-spark.spark-2 { top: 30px; right: 24px; width: 14px; height: 14px; animation-delay: 0.45s; }
+.endgame-spark.spark-3 { top: 100px; right: 6px; width: 17px; height: 17px; animation-delay: 0.9s; }
+.endgame-spark.spark-4 { bottom: 26px; right: 26px; width: 13px; height: 13px; animation-delay: 1.3s; }
+.endgame-spark.spark-5 { bottom: 6px; left: 102px; width: 16px; height: 16px; animation-delay: 0.3s; }
+.endgame-spark.spark-6 { bottom: 28px; left: 22px; width: 15px; height: 15px; animation-delay: 0.75s; }
+.endgame-spark.spark-7 { top: 96px; left: 8px; width: 18px; height: 18px; animation-delay: 1.15s; }
+.endgame-spark.spark-8 { top: 28px; left: 24px; width: 13px; height: 13px; animation-delay: 1.55s; }
+
+/* --- DÉFAITE : Aura maléfique (icône intacte) + fissures & brisure sur le titre « DÉFAITE » --- */
+
+.endgame-defeat-aura {
+    position: absolute;
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+    will-change: transform, opacity;
+}
+
+.endgame-defeat-aura.aura-crimson {
+    z-index: 1;
+    width: 230px;
+    height: 230px;
+    background: radial-gradient(
+        circle,
+        rgba(220, 38, 38, 0.78) 0%,
+        rgba(153, 27, 27, 0.48) 44%,
+        rgba(15, 23, 42, 0) 76%
+    );
+    filter: blur(6px);
+}
+
+.endgame-defeat-aura.aura-violet {
+    z-index: 2;
+    width: 206px;
+    height: 206px;
+    background: conic-gradient(
+        from 0deg,
+        rgba(88, 28, 135, 0.78),
+        rgba(220, 38, 38, 0.65),
+        rgba(15, 23, 42, 0.82),
+        rgba(126, 34, 206, 0.72),
+        rgba(185, 28, 28, 0.75),
+        rgba(88, 28, 135, 0.78)
+    );
+    filter: blur(14px);
+}
+
+.endgame-fx-overlay.is-defeat.is-arrived .endgame-defeat-aura.aura-crimson {
+    animation: defeatAuraPulse 1.9s ease-in-out infinite;
+}
+
+.endgame-fx-overlay.is-defeat.is-arrived .endgame-defeat-aura.aura-violet {
+    animation: defeatAuraOrbit 4.2s linear infinite;
+}
+
+/* Fragments & fissures uniquement sur le titre « DÉFAITE » */
+.endgame-title-shards {
+    position: absolute;
+    inset: 4px 10px;
+    z-index: 3;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.endgame-title-shard {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(1.9rem, 6.2vw, 2.6rem);
+    font-weight: 900;
+    letter-spacing: 0.14em;
+    line-height: 1;
+    text-transform: uppercase;
+    white-space: nowrap;
+    background-image: linear-gradient(180deg, #ff6b6b 0%, #dc2626 48%, #7f1d1d 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-stroke: 1.5px #2a0404;
+    transform: translate(0, 0) rotate(0deg);
+    transition:
+        transform 0.68s cubic-bezier(0.16, 1, 0.3, 1) 0.14s,
+        filter 0.35s ease 0.14s;
+    will-change: transform;
+}
+
+.endgame-title-shard.title-shard-1 { clip-path: polygon(0% 0%, 24% 0%, 30% 52%, 18% 100%, 0% 100%); }
+.endgame-title-shard.title-shard-2 { clip-path: polygon(24% 0%, 46% 0%, 50% 48%, 30% 52%); }
+.endgame-title-shard.title-shard-3 { clip-path: polygon(18% 100%, 30% 52%, 50% 48%, 48% 100%); }
+.endgame-title-shard.title-shard-4 { clip-path: polygon(46% 0%, 68% 0%, 64% 56%, 50% 48%); }
+.endgame-title-shard.title-shard-5 { clip-path: polygon(48% 100%, 50% 48%, 64% 56%, 72% 100%); }
+.endgame-title-shard.title-shard-6 { clip-path: polygon(68% 0%, 100% 0%, 100% 48%, 64% 56%); }
+.endgame-title-shard.title-shard-7 { clip-path: polygon(64% 56%, 100% 48%, 100% 100%, 72% 100%); }
+
+.endgame-title-cracks-svg {
+    position: absolute;
+    inset: -6px -4px;
+    width: calc(100% + 8px);
+    height: calc(100% + 12px);
+    z-index: 4;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.endgame-title-cracks-svg .crack-line {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 220;
+    stroke-dashoffset: 220;
+}
+
+.endgame-title-cracks-svg .crack-shadow {
+    stroke: #09090b;
+    stroke-width: 4.2;
+}
+
+.endgame-title-cracks-svg .crack-glow {
+    stroke: #ff3b3b;
+    stroke-width: 2;
+    filter: drop-shadow(0 0 6px rgba(239, 68, 68, 0.98));
+}
+
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-fx-title {
+    animation: none;
+    opacity: 0;
+    transform: translateY(0) scale(1);
+}
+
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shards {
+    opacity: 1;
+}
+
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-cracks-svg {
+    opacity: 1;
+    animation: defeatCrackFade 0.85s ease forwards;
+}
+
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-cracks-svg .crack-line {
+    animation: defeatCrackDraw 0.24s ease-out forwards;
+}
+
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shard {
+    filter: drop-shadow(0 0 10px rgba(239, 68, 68, 0.92))
+            drop-shadow(0 4px 10px rgba(0, 0, 0, 0.85));
+}
+
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shard.title-shard-1 { transform: translate(-18px, -6px) rotate(-11deg); }
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shard.title-shard-2 { transform: translate(-7px, -16px) rotate(-6deg); }
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shard.title-shard-3 { transform: translate(-9px, 14px) rotate(8deg); }
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shard.title-shard-4 { transform: translate(4px, -18px) rotate(5deg); }
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shard.title-shard-5 { transform: translate(5px, 16px) rotate(-7deg); }
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shard.title-shard-6 { transform: translate(18px, -12px) rotate(12deg); }
+.endgame-fx-overlay.is-defeat.is-shattered .endgame-title-shard.title-shard-7 { transform: translate(20px, 12px) rotate(-10deg); }
+
+/* Apparition fluide des boutons de fin de partie après lancement (~1.5s) */
+#controls #rematch-btn,
+#controls #return-lobby-btn,
+#controls #rematch-status {
+    transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+#controls.endgame-controls-waiting #rematch-btn,
+#controls.endgame-controls-waiting #return-lobby-btn,
+#controls.endgame-controls-waiting #rematch-status {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(6px);
+}
+
+#rematch-color-modal {
+    transition: opacity 0.35s ease;
+}
+
+#rematch-color-modal.endgame-modal-waiting {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* Keyframes GPU 60 FPS */
+@keyframes spinClockwise {
+    from { transform: scale(1) rotate(0deg); }
+    to { transform: scale(1) rotate(360deg); }
+}
+
+@keyframes victoryHaloPulse {
+    0%, 100% { transform: scale(0.95); opacity: 0.78; }
+    50% { transform: scale(1.1); opacity: 1; }
+}
+
+@keyframes victorySparkle {
+    0%, 100% { transform: scale(0.25) rotate(0deg); opacity: 0; }
+    45% { transform: scale(1.15) rotate(45deg); opacity: 1; }
+    70% { transform: scale(0.75) rotate(90deg); opacity: 0.65; }
+}
+
+@keyframes victoryTitlePop {
+    0% { opacity: 0; transform: translateY(-18px) scale(0.8); }
+    65% { opacity: 1; transform: translateY(2px) scale(1.06); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes victoryGoldShimmer {
+    0% { background-position: 120% 0; }
+    100% { background-position: -120% 0; }
+}
+
+@keyframes defeatTitleSlam {
+    0% { opacity: 0; transform: translateY(-22px) scale(1.22); }
+    65% { opacity: 1; transform: translateY(2px) scale(0.96); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes defeatAuraPulse {
+    0%, 100% { transform: scale(0.92); opacity: 0.72; }
+    50% { transform: scale(1.14); opacity: 0.96; }
+}
+
+@keyframes defeatAuraOrbit {
+    0% { transform: scale(0.96) rotate(0deg); opacity: 0.74; }
+    50% { transform: scale(1.08) rotate(180deg); opacity: 0.92; }
+    100% { transform: scale(0.96) rotate(360deg); opacity: 0.74; }
+}
+
+@keyframes defeatCrackDraw {
+    to { stroke-dashoffset: 0; }
+}
+
+@keyframes defeatCrackFade {
+    0% { opacity: 1; }
+    70% { opacity: 1; }
+    100% { opacity: 0.25; }
+}
+
+@media (max-width: 480px) {
+    .endgame-fx-medallion-stage,
+    .endgame-fx-icon-wrap {
+        width: 132px;
+        height: 132px;
+    }
+
+    .endgame-fx-overlay.has-blender-anim .endgame-fx-medallion-stage,
+    .endgame-fx-overlay.has-blender-anim .endgame-fx-icon-wrap {
+        width: 148px;
+        height: 148px;
+    }
+
+    .endgame-victory-rays {
+        width: 244px;
+        height: 244px;
+        margin-top: -122px;
+        margin-left: -122px;
+    }
 }

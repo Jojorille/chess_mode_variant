@@ -485,8 +485,19 @@ function updateBotOpponentUI(state) {
 }
 
 const BLENDER_BOT_WIN_ANIMATIONS = {
-    gm_white: '/profil_blanc_noir/dame_blanche.webm',
+    beginner_white: '/profil_blanc_noir/pion_blanc.webm',
+    beginner_black: '/profil_blanc_noir/pion_noir.webm',
+    amateur_white: '/profil_blanc_noir/fou_blanc.webm',
+    amateur_black: '/profil_blanc_noir/fou_noir.webm',
     im_white: '/profil_blanc_noir/roi_blanc.webm',
+    gm_white: '/profil_blanc_noir/dame_blanche.webm',
+};
+
+const BLENDER_BOT_WIN_LOOP_ANIMATIONS = {
+    beginner_white: '/profil_blanc_noir/pion_blanc_loop.webm',
+    beginner_black: '/profil_blanc_noir/pion_noir_loop.webm',
+    amateur_white: '/profil_blanc_noir/fou_blanc_loop.webm',
+    amateur_black: '/profil_blanc_noir/fou_noir_loop.webm',
 };
 
 let lastEndgameFxSignature = null;
@@ -537,6 +548,7 @@ function resetEndgameAnimation(clearSignature = true) {
     const videoEl = document.getElementById('endgame-fx-video');
     if (videoEl) {
         videoEl.onerror = null;
+        videoEl.onended = null;
         try {
             videoEl.pause();
             videoEl.currentTime = 0;
@@ -557,7 +569,7 @@ function resetEndgameAnimation(clearSignature = true) {
     }
 }
 
-function getWinningBotBlenderAnimUrl(state, outcome) {
+function getWinningBotQuestKey(state, outcome) {
     if (outcome !== 'defeat' || !state || !state.is_bot_game) {
         return null;
     }
@@ -567,8 +579,17 @@ function getWinningBotBlenderAnimUrl(state, outcome) {
     const questBotLevel = state.is_client_bot_game
         ? (state.bot_level || 'amateur')
         : (state.bot_level || 'amateur');
-    const questBotKey = `${questBotLevel}_${questBotColor}`;
-    return BLENDER_BOT_WIN_ANIMATIONS[questBotKey] || null;
+    return `${questBotLevel}_${questBotColor}`;
+}
+
+function getWinningBotBlenderAnimUrl(state, outcome) {
+    const questBotKey = getWinningBotQuestKey(state, outcome);
+    return questBotKey ? (BLENDER_BOT_WIN_ANIMATIONS[questBotKey] || null) : null;
+}
+
+function getWinningBotBlenderLoopUrl(state, outcome) {
+    const questBotKey = getWinningBotQuestKey(state, outcome);
+    return questBotKey ? (BLENDER_BOT_WIN_LOOP_ANIMATIONS[questBotKey] || null) : null;
 }
 
 function getEndgameIconUrl(state, outcome) {
@@ -633,6 +654,7 @@ function updateEndgameAnimation(state) {
 
     const iconUrl = getEndgameIconUrl(state, outcome);
     const questBlenderAnimUrl = getWinningBotBlenderAnimUrl(state, outcome);
+    const questBlenderLoopUrl = getWinningBotBlenderLoopUrl(state, outcome);
     const questIsWebm = Boolean(questBlenderAnimUrl && questBlenderAnimUrl.toLowerCase().endsWith('.webm'));
     const questIsWebp = Boolean(questBlenderAnimUrl && questBlenderAnimUrl.toLowerCase().endsWith('.webp'));
 
@@ -644,19 +666,33 @@ function updateEndgameAnimation(state) {
         avatarEl.classList.add('hidden');
         avatarEl.classList.remove('is-blender-webp');
 
+        videoEl.onended = null;
         if (videoEl.getAttribute('src') !== questBlenderAnimUrl) {
             videoEl.setAttribute('src', questBlenderAnimUrl);
             videoEl.load();
         }
         videoEl.muted = true;
         videoEl.playsInline = true;
-        videoEl.loop = true;
+        videoEl.loop = !questBlenderLoopUrl;
         try {
             videoEl.currentTime = 0;
         } catch (err) {
             // Ignorer si les métadonnées vidéo ne sont pas encore chargées
         }
+        if (questBlenderLoopUrl) {
+            videoEl.onended = () => {
+                videoEl.onended = null;
+                videoEl.loop = true;
+                videoEl.setAttribute('src', questBlenderLoopUrl);
+                videoEl.load();
+                const questLoopPromise = videoEl.play();
+                if (questLoopPromise && typeof questLoopPromise.catch === 'function') {
+                    questLoopPromise.catch(() => {});
+                }
+            };
+        }
         videoEl.onerror = () => {
+            videoEl.onended = null;
             videoEl.classList.add('hidden');
             overlay.classList.remove('has-blender-anim');
             avatarEl.classList.remove('hidden', 'is-blender-webp');
@@ -1712,11 +1748,16 @@ function joinGame(room_id, color) {
 
     ws = new WebSocket(`${WS_URL}/${game_room}/${player_color}`);
     ws.onmessage = (event) => {
+        const incoming = JSON.parse(event.data);
+        if (incoming && incoming.type === 'clash_action_rejected') {
+            handleClashActionRejected(incoming);
+            return;
+        }
         const prevStatus = current_state ? current_state.status : null;
         const prevBoardPieces = (current_state && current_state.board)
             ? current_state.board.flat().filter(Boolean).length
             : null;
-        current_state = JSON.parse(event.data);
+        current_state = incoming;
 
         if (
             (current_state.assigned_color === 'white' || current_state.assigned_color === 'black') &&
@@ -3338,6 +3379,31 @@ function onClashDeckPointerCancel(e) {
     clashDragState = null;
     selectedClashDeckPiece = null;
     refreshClashBoardHighlights();
+}
+
+let clashRejectTimerId = null;
+
+function handleClashActionRejected(msg) {
+    console.warn('[ClashChess] Action refusée :', msg.action, msg.reason, msg.message);
+    const statusEl = document.getElementById('status-message');
+    if (!statusEl) return;
+    if (clashRejectTimerId) {
+        clearTimeout(clashRejectTimerId);
+        clashRejectTimerId = null;
+    }
+    statusEl.innerText = msg.message || 'Action refusée.';
+    statusEl.classList.remove('clash-status-reject');
+    void statusEl.offsetWidth;
+    statusEl.classList.add('clash-status-reject');
+    clashRejectTimerId = setTimeout(() => {
+        clashRejectTimerId = null;
+        statusEl.classList.remove('clash-status-reject');
+        if (clashModeActive && current_state && current_state.status === 'playing' && clashSnapshot && clashSnapshot.started) {
+            statusEl.innerText = selectedClashDeckPiece
+                ? 'Cliquez une case vide dans votre moitié de terrain'
+                : 'Temps réel — Invoquez et déplacez librement !';
+        }
+    }, 1100);
 }
 
 function onClashSquareClick(e) {

@@ -1,4 +1,6 @@
 import math
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
@@ -160,6 +162,8 @@ class ClashChessEngine:
         self.events: List[dict] = []
         self._next_event_id: int = 1
         self._next_piece_id: int = 2
+        self.input_queue: deque = deque()
+        self._rejected_actions: List[dict] = []
 
     def start(self) -> None:
         """Begin the real-time match clock and allow player actions."""
@@ -245,24 +249,125 @@ class ClashChessEngine:
                         return False
         return True
 
-    def spawn_piece(
+    def enqueue_action(
+        self,
+        color: str,
+        action_type: str,
+        payload: dict,
+        timestamp: Optional[float] = None,
+    ) -> dict:
+        """Append a player command to the atomic FIFO input queue."""
+        entry = {
+            'color': color,
+            'type': action_type,
+            'payload': dict(payload) if isinstance(payload, dict) else {},
+            'timestamp': time.monotonic() if timestamp is None else float(timestamp),
+        }
+        self.input_queue.append(entry)
+        return entry
+
+    def pop_rejected_actions(self) -> List[dict]:
+        """Return and clear actions rejected during input queue processing."""
+        if not self._rejected_actions:
+            return []
+        rejected = list(self._rejected_actions)
+        self._rejected_actions.clear()
+        return rejected
+
+    def process_input_queue(self) -> List[dict]:
+        """Atomically drain and process all currently queued commands one by one."""
+        results: List[dict] = []
+        count = len(self.input_queue)
+        for _ in range(count):
+            entry = self.input_queue.popleft()
+            color = entry.get('color')
+            action_type = entry.get('type')
+            payload = entry.get('payload') or {}
+            timestamp = entry.get('timestamp')
+
+            ok = False
+            reason: Optional[str] = None
+            message: Optional[str] = None
+
+            if action_type == 'clash_spawn':
+                piece_type = payload.get('piece')
+                row = payload.get('row')
+                col = payload.get('col')
+                if not isinstance(piece_type, str) or row is None or col is None:
+                    reason = 'invalid_payload'
+                    message = "Paramètres d'invocation invalides."
+                else:
+                    try:
+                        r_int = int(row)
+                        c_int = int(col)
+                    except (TypeError, ValueError):
+                        reason = 'invalid_payload'
+                        message = "Coordonnées d'invocation invalides."
+                    else:
+                        spawned, reason, message = self.try_spawn_piece(color, piece_type, r_int, c_int)
+                        ok = spawned is not None
+            elif action_type == 'clash_move':
+                piece_id = payload.get('piece_id')
+                to_pos = payload.get('to')
+                if (
+                    not isinstance(piece_id, str)
+                    or not isinstance(to_pos, (list, tuple))
+                    or len(to_pos) != 2
+                ):
+                    reason = 'invalid_payload'
+                    message = 'Paramètres de déplacement invalides.'
+                else:
+                    try:
+                        tr = int(to_pos[0])
+                        tc = int(to_pos[1])
+                    except (TypeError, ValueError):
+                        reason = 'invalid_payload'
+                        message = 'Case de destination invalide.'
+                    else:
+                        ok, reason, message = self.try_move_piece(color, piece_id, tr, tc)
+            elif action_type == 'clash_promote':
+                piece_id = payload.get('piece_id')
+                chosen = payload.get('piece')
+                if not isinstance(piece_id, str) or not isinstance(chosen, str):
+                    reason = 'invalid_payload'
+                    message = 'Paramètres de promotion invalides.'
+                else:
+                    ok, reason, message = self.try_promote_piece(color, piece_id, chosen)
+            else:
+                reason = 'unknown_action'
+                message = f"Action inconnue : {action_type}."
+
+            result = {
+                'color': color,
+                'action': action_type,
+                'timestamp': timestamp,
+                'ok': ok,
+                'reason': reason,
+                'message': message,
+            }
+            results.append(result)
+            if not ok:
+                self._rejected_actions.append(result)
+        return results
+
+    def try_spawn_piece(
         self, color: str, piece_type: str, row: int, col: int
-    ) -> Optional[ClashPiece]:
-        """Summon a new piece onto an empty square in the player's own half."""
+    ) -> Tuple[Optional[ClashPiece], Optional[str], Optional[str]]:
+        """Validate and summon a new piece, returning (piece, reason, message)."""
         if self.status != 'playing' or color not in ('white', 'black'):
-            return None
+            return None, 'not_playing', "La partie n'est pas en cours."
 
         p_type = str(piece_type).lower()
         if p_type not in SPAWN_COSTS:
-            return None
+            return None, 'invalid_piece_type', 'Type de pièce invalide.'
         if not self._is_in_spawn_zone(color, row, col):
-            return None
+            return None, 'invalid_spawn_zone', "Case hors de votre zone d'invocation."
 
         cost = SPAWN_COSTS[p_type]
         if self.energy[color] + 1e-9 < cost:
-            return None
+            return None, 'insufficient_energy', f"Énergie insuffisante ({cost} requis)."
         if not self.is_square_empty_for_spawn(color, row, col):
-            return None
+            return None, 'square_occupied', 'Cette case est déjà occupée.'
 
         self.energy[color] = max(0.0, self.energy[color] - cost)
         activation_dur = ACTIVATION_TIMES[p_type]
@@ -281,6 +386,13 @@ class ClashChessEngine:
         self._next_piece_id += 1
         self.pieces.append(piece)
         self._emit_event('spawn', color=color, piece_type=p_type, row=row, col=col)
+        return piece, None, None
+
+    def spawn_piece(
+        self, color: str, piece_type: str, row: int, col: int
+    ) -> Optional[ClashPiece]:
+        """Summon a new piece onto an empty square in the player's own half."""
+        piece, _, _ = self.try_spawn_piece(color, piece_type, row, col)
         return piece
 
     def _has_stationary_friendly(self, color: str, row: int, col: int, exclude_id: str) -> bool:
@@ -411,21 +523,27 @@ class ClashChessEngine:
             return False
         return [tr, tc] in self.get_legal_targets(piece.id)
 
-    def move_piece(self, color: str, piece_id: str, target_r: int, target_c: int) -> bool:
-        """Issue an irrevocable real-time movement command for an ACTIVE piece."""
+    def try_move_piece(
+        self, color: str, piece_id: str, target_r: int, target_c: int
+    ) -> Tuple[bool, Optional[str], Optional[str]]:
+        """Validate and issue a real-time movement command, returning (ok, reason, message)."""
         if self.status != 'playing':
-            return False
+            return False, 'not_playing', "La partie n'est pas en cours."
 
         piece = self._get_piece(piece_id)
-        if not piece or piece.color != color or piece.state != 'ACTIVE':
-            return False
+        if not piece or piece.color != color:
+            return False, 'invalid_piece', 'Pièce introuvable ou non contrôlée.'
+        if piece.state != 'ACTIVE':
+            return False, 'piece_not_active', f"Pièce indisponible (état : {piece.state})."
 
         cost = MOVE_COSTS.get(piece.piece_type)
-        if cost is None or self.energy[color] + 1e-9 < cost:
-            return False
+        if cost is None:
+            return False, 'invalid_piece_type', 'Type de pièce invalide.'
+        if self.energy[color] + 1e-9 < cost:
+            return False, 'insufficient_energy', f"Énergie insuffisante ({cost} requis)."
 
         if not self._is_legal_move(piece, target_r, target_c):
-            return False
+            return False, 'illegal_target', 'Case de destination invalide.'
 
         self.energy[color] = max(0.0, self.energy[color] - cost)
         piece.start_r = piece.row
@@ -447,20 +565,29 @@ class ClashChessEngine:
         piece.state = 'MOVING'
         piece.state_timer = 0.0
         piece.state_duration = 0.0
-        return True
+        return True, None, None
 
-    def promote_piece(self, color: str, piece_id: str, chosen_type: str) -> bool:
-        """Promote a pawn on the final rank for 0 energy and 0 cooldown."""
+    def move_piece(self, color: str, piece_id: str, target_r: int, target_c: int) -> bool:
+        """Issue an irrevocable real-time movement command for an ACTIVE piece."""
+        ok, _, _ = self.try_move_piece(color, piece_id, target_r, target_c)
+        return ok
+
+    def try_promote_piece(
+        self, color: str, piece_id: str, chosen_type: str
+    ) -> Tuple[bool, Optional[str], Optional[str]]:
+        """Validate and promote a pawn on the final rank, returning (ok, reason, message)."""
         if self.status != 'playing':
-            return False
+            return False, 'not_playing', "La partie n'est pas en cours."
 
         piece = self._get_piece(piece_id)
-        if not piece or piece.color != color or piece.state != 'PROMOTING':
-            return False
+        if not piece or piece.color != color:
+            return False, 'invalid_piece', 'Pièce introuvable ou non contrôlée.'
+        if piece.state != 'PROMOTING':
+            return False, 'invalid_promotion', 'Cette pièce ne peut pas être promue actuellement.'
 
         new_type = str(chosen_type).lower()
         if new_type not in PROMOTION_CHOICES:
-            return False
+            return False, 'invalid_promotion', 'Choix de promotion invalide.'
 
         piece.piece_type = new_type
         piece.state = 'ACTIVE'
@@ -473,7 +600,12 @@ class ClashChessEngine:
             row=piece.row,
             col=piece.col,
         )
-        return True
+        return True, None, None
+
+    def promote_piece(self, color: str, piece_id: str, chosen_type: str) -> bool:
+        """Promote a pawn on the final rank for 0 energy and 0 cooldown."""
+        ok, _, _ = self.try_promote_piece(color, piece_id, chosen_type)
+        return ok
 
     def _find_free_snap_square(
         self,
@@ -562,6 +694,9 @@ class ClashChessEngine:
             return
 
         self.tick_count += 1
+
+        # 0. Atomically drain and execute all queued player commands before simulating movement.
+        self.process_input_queue()
 
         # 1. Regenerate energy piecewise across 0..120, 120..240, 240..300s.
         energy_gain = self._compute_energy_gain(t0, t1)
@@ -749,7 +884,20 @@ class ClashChessEngine:
                 winner_p, loser_p = b, w
                 is_mutual = False
             else:
-                # Ground collision MOVING vs MOVING: apply power hierarchy (K=0 < P=1 < B=N=3 < R=5 < Q=9).
+                # Ground collision MOVING vs MOVING:
+                # If exactly one unit is a King and the enemy piece is actively fleeing away
+                # from the King, ignore the grazing collision so the King does not die chasing it.
+                if (w.piece_type == 'k') != (b.piece_type == 'k'):
+                    king, enemy = (w, b) if w.piece_type == 'k' else (b, w)
+                    if enemy.id not in just_landed_knights:
+                        k0 = prev_pos[king.id]
+                        e0 = prev_pos[enemy.id]
+                        vx, vy = enemy.current_velocity()
+                        dot_enemy_to_king = vx * (k0[0] - e0[0]) + vy * (k0[1] - e0[1])
+                        if dot_enemy_to_king < -1e-6:
+                            continue
+
+                # Apply power hierarchy (K=0 < P=1 < B=N=3 < R=5 < Q=9).
                 rank_w = POWER_RANK[w.piece_type]
                 rank_b = POWER_RANK[b.piece_type]
                 if rank_w == rank_b:
