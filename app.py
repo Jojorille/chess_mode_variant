@@ -8,6 +8,11 @@ from clash_chess import ClashChessEngine, TICK_INTERVAL
 from bataille_formations import get_random_formation, apply_formation_to_board
 from bataille_bot import get_bataille_bot
 from dame_cachee_bot import OpponentHQBeliefTracker, choose_hidden_queen_pawn, get_dame_cachee_bot
+from dame_cachee_bot_im import (
+    AdvancedOpponentHQBeliefTracker,
+    choose_im_hidden_queen_pawn,
+    get_dame_cachee_im_bot,
+)
 from clash_bot import get_clash_bot
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -43,6 +48,7 @@ def preload_bot_models():
     """Load all server-side bot singletons once into RAM at startup (zero disk I/O per move)."""
     get_bataille_bot()
     get_dame_cachee_bot()
+    get_dame_cachee_im_bot()
     get_clash_bot()
 
 PIECES_SCORE = {'p': 1, 'n': 3, 'b': 3, 'r': 5, 'q': 9, 'k': 3}
@@ -510,7 +516,11 @@ class GameRoom:
         if self.is_bot_game and self.variant == 'bataille':
             self._deploy_bot_formation()
         self.bot_hq_tracker = (
-            OpponentHQBeliefTracker(self.bot_color)
+            (
+                AdvancedOpponentHQBeliefTracker(self.bot_color)
+                if self.bot_level == 'im'
+                else OpponentHQBeliefTracker(self.bot_color)
+            )
             if (self.is_bot_game and self.variant == 'hidden_queen' and self.bot_color)
             else None
         )
@@ -987,26 +997,48 @@ def apply_bot_move_to_room(room: GameRoom) -> bool:
     if room.variant == 'hidden_queen':
         human_color = 'black' if room.bot_color == 'white' else 'white'
         observed_board, _ = room.get_masked_board(room.bot_color)
+        is_im_bot = room.bot_level == 'im'
         if room.bot_hq_tracker is None:
-            room.bot_hq_tracker = OpponentHQBeliefTracker(room.bot_color)
+            room.bot_hq_tracker = (
+                AdvancedOpponentHQBeliefTracker(room.bot_color)
+                if is_im_bot
+                else OpponentHQBeliefTracker(room.bot_color)
+            )
         room.bot_hq_tracker.sync_with_observed_board(
             observed_board,
             room.hidden_queen_revealed[human_color],
         )
-        bot = get_dame_cachee_bot()
-        chosen_move, promo_piece = bot.choose_move(
-            observed_board,
-            room.bot_color,
-            room.hidden_queen[room.bot_color],
-            room.hidden_queen_revealed[room.bot_color],
-            room.hidden_queen_revealed[human_color],
-            room.bot_hq_tracker.to_grid(),
-            en_passant_target=room.en_passant_target,
-            castling_rights=room.castling_rights,
-            legal_moves=flat_moves,
-            max_time_ms=400.0,
-            ply_count=max(0, len(room.history) - 1),
-        )
+        if is_im_bot:
+            bot = get_dame_cachee_im_bot()
+            chosen_move, promo_piece = bot.choose_move(
+                observed_board,
+                room.bot_color,
+                room.hidden_queen[room.bot_color],
+                room.hidden_queen_revealed[room.bot_color],
+                room.hidden_queen_revealed[human_color],
+                room.bot_hq_tracker.to_grid(),
+                en_passant_target=room.en_passant_target,
+                castling_rights=room.castling_rights,
+                legal_moves=flat_moves,
+                max_time_ms=850.0,
+                ply_count=max(0, len(room.history) - 1),
+                recent_moves=list(getattr(room.bot_hq_tracker, 'recent_moves', ())),
+            )
+        else:
+            bot = get_dame_cachee_bot()
+            chosen_move, promo_piece = bot.choose_move(
+                observed_board,
+                room.bot_color,
+                room.hidden_queen[room.bot_color],
+                room.hidden_queen_revealed[room.bot_color],
+                room.hidden_queen_revealed[human_color],
+                room.bot_hq_tracker.to_grid(),
+                en_passant_target=room.en_passant_target,
+                castling_rights=room.castling_rights,
+                legal_moves=flat_moves,
+                max_time_ms=400.0,
+                ply_count=max(0, len(room.history) - 1),
+            )
     else:
         bot = get_bataille_bot()
         chosen_move, promo_piece = bot.choose_move(
@@ -1278,15 +1310,29 @@ def validate_and_apply_move(room: GameRoom, active_color: str, m_in: dict, auto_
             and active_color != room.bot_color
             and not m.get('is_castling')
         ):
-            room.bot_hq_tracker.on_opponent_move(
-                sr,
-                sc,
-                tr,
-                tc,
-                revealed_flag=bool(m.get('hq_reveal')),
-                is_promotion=(room.status == 'awaiting_promotion'),
-                is_capture=bool(target_piece or m.get('is_ep')),
-            )
+            if isinstance(room.bot_hq_tracker, AdvancedOpponentHQBeliefTracker):
+                obs_after, _ = room.get_masked_board(room.bot_color)
+                room.bot_hq_tracker.on_opponent_move(
+                    sr,
+                    sc,
+                    tr,
+                    tc,
+                    revealed_flag=bool(m.get('hq_reveal')),
+                    is_promotion=(room.status == 'awaiting_promotion'),
+                    is_capture=bool(target_piece or m.get('is_ep')),
+                    board_after=obs_after,
+                    ply_count=max(0, len(room.history) - 1),
+                )
+            else:
+                room.bot_hq_tracker.on_opponent_move(
+                    sr,
+                    sc,
+                    tr,
+                    tc,
+                    revealed_flag=bool(m.get('hq_reveal')),
+                    is_promotion=(room.status == 'awaiting_promotion'),
+                    is_capture=bool(target_piece or m.get('is_ep')),
+                )
 
     room.update_legal_moves()
     return True
@@ -1566,7 +1612,11 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str, player_color: s
                             if is_own_pawn:
                                 room.hidden_queen[active_color] = [r, c]
                                 if room.is_bot_game and room.bot_color and not room.hidden_queen[room.bot_color]:
-                                    room.hidden_queen[room.bot_color] = choose_hidden_queen_pawn(room.bot_color)
+                                    room.hidden_queen[room.bot_color] = (
+                                        choose_im_hidden_queen_pawn(room.bot_color)
+                                        if room.bot_level == 'im'
+                                        else choose_hidden_queen_pawn(room.bot_color)
+                                    )
                                 if room.hidden_queen['white'] is not None and room.hidden_queen['black'] is not None:
                                     room.hq_setup_locked = True
                                 if room.setup_completed() and not room.history:
@@ -1780,6 +1830,8 @@ async def create_room(variant: str = 'classic', color: str = 'random', clock: in
     is_bot_game = bool(bot and variant in BOT_VARIANTS)
     effective_lobby = False if is_bot_game else lobby
     resolved_bot_level = bot_level if bot_level in VALID_BOT_LEVELS else 'amateur'
+    if variant == 'hidden_queen' and resolved_bot_level not in ('amateur', 'im'):
+        resolved_bot_level = 'amateur'
     rooms[room_id] = GameRoom(
         room_id,
         variant,

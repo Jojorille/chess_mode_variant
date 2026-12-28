@@ -63,14 +63,14 @@ const VARIANT_NAMES = {
 };
 
 const CLASH_SPAWN_COSTS = { p: 1, n: 3, b: 3, r: 5, q: 9 };
-const CLASH_MOVE_COSTS = { p: 1, k: 1, n: 1, b: 1, r: 2, q: 2 };
+const CLASH_MOVE_COSTS = { p: 1, k: 1, n: 1, b: 1, r: 2, q: 1 };
 const CLASH_AZERTY_SHORTCUTS = { a: 'p', z: 'n', e: 'b', r: 'r', t: 'q' };
 const CLASH_PRECHARGE_WINDOW_SEC = 0.28;
-const CLASH_ENERGY_RATES = { 1: 0.5, 2: 1.0, 3: 1.5 };
+const CLASH_ENERGY_RATES = { 1: 2 / 3, 2: 4 / 3, 3: 2.0 };
 const CLASH_RATE_LABELS = {
-    1: '×1 (+1 / 2.00s)',
-    2: '×2 (+1 / 1.00s)',
-    3: '×3 (+1 / 0.667s)'
+    1: '×1 (+1 / 1.50s)',
+    2: '×2 (+1 / 0.75s)',
+    3: '×3 (+1 / 0.50s)'
 };
 const CLASH_RING_CIRCUMFERENCE = 2 * Math.PI * 42;
 
@@ -473,7 +473,9 @@ function updateBotOpponentUI(state) {
     const botColor = (state.bot_color === 'white' || state.bot_color === 'black')
         ? state.bot_color
         : (player_color === 'white' ? 'black' : 'white');
-    const level = state.is_client_bot_game ? (state.bot_level || 'amateur') : 'amateur';
+    const level = (state.is_client_bot_game || state.variant === 'hidden_queen')
+        ? (state.bot_level || 'amateur')
+        : 'amateur';
     const avatarUrl = getBotAvatarUrl(level, botColor);
 
     if (avatarImg.getAttribute('src') !== avatarUrl) {
@@ -1233,19 +1235,34 @@ function syncCreateButtonLabel() {
     const oppSelect = document.getElementById('bataille-opponent-select');
     const oppMode = oppSelect?.value;
     const levelWrapper = document.getElementById('bot-level-wrapper');
+    const levelSelect = document.getElementById('bot-level-select');
     const amateurPreview = document.getElementById('amateur-bot-preview-avatar');
     const botOpt = oppSelect?.querySelector('option[value="bot_1200"]');
 
+    const hasLevelSelector = CLIENT_BOT_VARIANTS.includes(variant) || variant === 'hidden_queen';
+
     if (botOpt) {
-        botOpt.innerText = CLIENT_BOT_VARIANTS.includes(variant)
+        botOpt.innerText = hasLevelSelector
             ? 'Solo vs Bot'
             : 'Solo vs Bot (Amateur ~1200 Elo)';
     }
+    if (levelSelect) {
+        const isHq = variant === 'hidden_queen';
+        Array.from(levelSelect.options).forEach((opt) => {
+            const allowed = !isHq || opt.value === 'amateur' || opt.value === 'im';
+            opt.hidden = !allowed;
+            opt.disabled = !allowed;
+        });
+        if (isHq && levelSelect.value !== 'amateur' && levelSelect.value !== 'im') {
+            levelSelect.value = 'amateur';
+        }
+        updateMenuBotPreview();
+    }
     if (levelWrapper) {
-        levelWrapper.classList.toggle('hidden', !(CLIENT_BOT_VARIANTS.includes(variant) && oppMode === 'bot_1200'));
+        levelWrapper.classList.toggle('hidden', !(hasLevelSelector && oppMode === 'bot_1200'));
     }
     if (amateurPreview) {
-        const showAmateurAvatar = !CLIENT_BOT_VARIANTS.includes(variant) && BOT_SUPPORTED_VARIANTS.includes(variant) && oppMode === 'bot_1200';
+        const showAmateurAvatar = !hasLevelSelector && BOT_SUPPORTED_VARIANTS.includes(variant) && oppMode === 'bot_1200';
         amateurPreview.classList.toggle('hidden', !showAmateurAvatar);
     }
     if (!createBtn) return;
@@ -2462,7 +2479,7 @@ function getLiveClashEnergy() {
         return clashSnapshot.my_energy;
     }
     const dtSec = Math.min(Math.max(0, (performance.now() - clashSnapshotTime) / 1000), 0.08);
-    const rate = CLASH_ENERGY_RATES[clashSnapshot.energy_multiplier] || 0.5;
+    const rate = CLASH_ENERGY_RATES[clashSnapshot.energy_multiplier] || CLASH_ENERGY_RATES[1];
     return Math.min(clashSnapshot.max_energy, clashSnapshot.my_energy + rate * dtSec);
 }
 
@@ -3049,7 +3066,7 @@ function clashRenderLoop(now) {
 
         // 1. Smooth 20-segment energy bar, pre-charge static electricity & +1 impact pop.
         const mult = clashSnapshot.energy_multiplier || 1;
-        const rate = CLASH_ENERGY_RATES[mult] || 0.5;
+        const rate = CLASH_ENERGY_RATES[mult] || CLASH_ENERGY_RATES[1];
         const maxEnergy = clashSnapshot.max_energy || 20;
         const liveEnergy = Math.min(
             maxEnergy,
