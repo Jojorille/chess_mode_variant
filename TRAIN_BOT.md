@@ -13,7 +13,23 @@
    - Reprise depuis un checkpoint : `!python train_dame_cachee_im.py --games 3000 --resume models/checkpoints/dame_cachee_im_ckpt_500.pt` (ou `.json`).
    - Régénération rapide des poids initiaux jouables : `python train_dame_cachee_im.py --precalibrate-only`.
    - **Poids générés :** `models/dame_cachee_bot_2200.json` (~1,7 Mo, strictement < 15 Mo) et `models/dame_cachee_bot_2200.pt` (sous PyTorch). Copiés automatiquement vers `/kaggle/working/` si ce dossier existe.
-5. **Lancer l'entraînement (Clash Chess — Temps Réel) :** Exécutez `!python train_clash_bot.py --games 2000 --checkpoint-every 250` (détection automatique `cuda` / `cpu`, PPO / Actor-Critic en *Self-Play* accéléré sans attente temps réel, reprise possible via `--resume models/checkpoints/clash_ckpt_250.pt` ou `.json`, ou `--precalibrate-only` pour régénérer les poids initiaux).
+5. **Lancer l'entraînement (Dame Cachée / Hidden Queen — Grand Maître ~2500–2700 Elo) :**
+   - Sur **Kaggle Notebooks** (GPU T4 / P100 en arrière-plan via **Save Version > Save & Run All**), exécutez :
+     ```python
+     !test -d /kaggle/working/chess_mode_variant && (cd /kaggle/working/chess_mode_variant && git pull) || git clone https://github.com/Jojorille/chess_mode_variant.git /kaggle/working/chess_mode_variant
+     %cd /kaggle/working/chess_mode_variant
+     !python train_dame_cachee_gm.py --games 8000 --checkpoint-every 500 --max-moves 180
+     !cp -f models/dame_cachee_bot_2600.* /kaggle/working/
+     !ls -lh /kaggle/working/dame_cachee_bot_2600.*
+     ```
+   - Détection automatique `cuda` / `cpu` ; checkpoints automatiques toutes les 500 parties dans `models/checkpoints/dame_cachee_gm_ckpt_<N>.json` (et `.pt` sous PyTorch).
+   - Reprise depuis un checkpoint (pour enchaîner plusieurs sessions Kaggle) :
+     ```python
+     !python train_dame_cachee_gm.py --games 4000 --resume models/checkpoints/dame_cachee_gm_ckpt_500.pt
+     ```
+   - Régénération rapide des poids initiaux jouables : `python train_dame_cachee_gm.py --precalibrate-only`.
+   - **Poids générés :** `models/dame_cachee_bot_2600.json` (~2,7 Mo, strictement < 25 Mo) et `models/dame_cachee_bot_2600.pt` (sous PyTorch). Copiés automatiquement vers `/kaggle/working/` si ce dossier existe.
+6. **Lancer l'entraînement (Clash Chess — Temps Réel) :** Exécutez `!python train_clash_bot.py --games 2000 --checkpoint-every 250` (détection automatique `cuda` / `cpu`, PPO / Actor-Critic en *Self-Play* accéléré sans attente temps réel, reprise possible via `--resume models/checkpoints/clash_ckpt_250.pt` ou `.json`, ou `--precalibrate-only` pour régénérer les poids initiaux).
    - **Poids générés :** `models/clash_bot_1200.json` (< 5 Mo ; `models/clash_bot_1200.pt` est aussi exporté en parallèle sous PyTorch).
-6. **Déployer sur Render :** Placez `models/bataille_bot_1200.json`, `models/dame_cachee_bot_1200.json`, `models/dame_cachee_bot_2200.json` (et `.pt` optionnel) et `models/clash_bot_1200.json` dans le dossier `models/` à la racine du projet et poussez sur Git.
-7. **Production sans GPU :** Le serveur Render charge uniquement `models/*.json` en pur Python (< 50 ms/coup pour Bataille/Dame Cachée Amateur, < 0,95 s/coup pour Dame Cachée IM et < 10 ms/décision pour Clash Chess, aucune dépendance `torch` requise dans `requirements.txt`).
+7. **Déployer sur Render :** Placez `models/bataille_bot_1200.json`, `models/dame_cachee_bot_1200.json`, `models/dame_cachee_bot_2200.json`, `models/dame_cachee_bot_2600.json` (et `.pt` optionnels) et `models/clash_bot_1200.json` dans le dossier `models/` à la racine du projet et poussez sur Git.
+8. **Production sans GPU :** Le serveur Render charge uniquement `models/*.json` en pur Python (< 50 ms/coup pour Bataille/Dame Cachée Amateur, < 0,95 s/coup pour Dame Cachée IM et GM, et < 10 ms/décision pour Clash Chess, aucune dépendance `torch` requise dans `requirements.txt`).

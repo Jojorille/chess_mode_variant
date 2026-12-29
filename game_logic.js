@@ -1249,11 +1249,14 @@ function syncCreateButtonLabel() {
     if (levelSelect) {
         const isHq = variant === 'hidden_queen';
         Array.from(levelSelect.options).forEach((opt) => {
-            const allowed = !isHq || opt.value === 'amateur' || opt.value === 'im';
+            const allowed = !isHq || opt.value === 'amateur' || opt.value === 'im' || opt.value === 'gm';
             opt.hidden = !allowed;
             opt.disabled = !allowed;
+            if (opt.value === 'gm') {
+                opt.textContent = isHq ? 'Grand Maître (~2600 Elo)' : 'Grand Maître (~2650 Elo)';
+            }
         });
-        if (isHq && levelSelect.value !== 'amateur' && levelSelect.value !== 'im') {
+        if (isHq && !['amateur', 'im', 'gm'].includes(levelSelect.value)) {
             levelSelect.value = 'amateur';
         }
         updateMenuBotPreview();
