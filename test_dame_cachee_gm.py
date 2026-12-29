@@ -130,8 +130,7 @@ class TestDameCacheeGMBot(unittest.TestCase):
                 observed, _ = room.get_masked_board("black")
                 self.assertEqual(observed[6][human_hq_col], "P")
                 flat = [m for lst in room.legal_moves.values() for m in lst]
-                bot = DameCacheeGMBot(GM_MODEL_PATH, rng=random.Random(101))
-                mv, _ = bot.choose_move(
+                mv, _ = self.bot.choose_move(
                     observed_board=observed,
                     bot_color="black",
                     own_hidden_queen=room.hidden_queen["black"],
@@ -141,6 +140,7 @@ class TestDameCacheeGMBot(unittest.TestCase):
                     en_passant_target=room.en_passant_target,
                     castling_rights=room.castling_rights,
                     legal_moves=flat,
+                    max_time_ms=850.0,
                     deterministic=True,
                 )
                 self.assertIsNotNone(mv)
