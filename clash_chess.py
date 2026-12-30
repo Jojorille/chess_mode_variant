@@ -9,12 +9,12 @@ TICK_INTERVAL = 1.0 / TICK_RATE
 MATCH_DURATION = 300.0
 
 MAX_ENERGY = 20.0
-STARTING_ENERGY = 6.0
+STARTING_ENERGY = 8.0
 
 PHASE_2X_START = 120.0
 PHASE_3X_START = 240.0
 
-BASE_ENERGY_RATE = 0.5  # +1 energy every 2.00s (x1)
+BASE_ENERGY_RATE = 1.0 / 1.5  # +1 energy every 1.50s (x1), 0.75s (x2), 0.50s (x3)
 
 SPAWN_COSTS = {
     'p': 1,
@@ -38,7 +38,7 @@ MOVE_COSTS = {
     'n': 1,
     'b': 1,
     'r': 2,
-    'q': 2,
+    'q': 1,
 }
 
 COOLDOWN_TIMES = {
@@ -47,18 +47,18 @@ COOLDOWN_TIMES = {
     'n': 1.0,
     'b': 1.0,
     'r': 1.5,
-    'q': 1.5,
+    'q': 1.0,
 }
 
 SPEED_PER_SQUARE = {
-    'q': 0.3906,
+    'q': 0.3125,
     'r': 0.3906,
     'b': 0.5469,
     'k': 0.78125,
     'p': 0.78125,
 }
 
-KNIGHT_JUMP_DURATION = 1.6406
+KNIGHT_JUMP_DURATION = 1.262  # +30% speed vs 1.6406s (1.6406 / 1.30)
 
 # King has rank 0 so any enemy piece (even a Pawn) destroys it on impact;
 # King vs King causes mutual destruction (draw).
@@ -653,6 +653,23 @@ class ClashChessEngine:
         return (pref_r, pref_c)
 
     @staticmethod
+    def _get_move_ray_squares(piece: ClashPiece) -> set:
+        """Return all board squares entered along a MOVING unit's ray (excluding start square)."""
+        if piece.piece_type == 'n':
+            return {(piece.target_r, piece.target_c)}
+        dr = piece.target_r - piece.start_r
+        dc = piece.target_c - piece.start_c
+        steps = max(abs(dr), abs(dc))
+        if steps <= 0:
+            return set()
+        step_r = dr // steps
+        step_c = dc // steps
+        return {
+            (piece.start_r + step_r * k, piece.start_c + step_c * k)
+            for k in range(1, steps + 1)
+        }
+
+    @staticmethod
     def _swept_segment_collision(
         a0: Tuple[float, float],
         a1: Tuple[float, float],
@@ -874,6 +891,7 @@ class ClashChessEngine:
             w, b = (p1, p2) if p1.color == 'white' else (p2, p1)
             w_is_moving = (w.id in was_moving_ids) and (w.id not in stopped_ids)
             b_is_moving = (b.id in was_moving_ids) and (b.id not in stopped_ids)
+            royal_capture_on_fleeing = False
 
             if w_is_moving and not b_is_moving:
                 # Moving attacker always captures an immobile target (ACTIVE, ACTIVATING, COOLDOWN, PROMOTING).
@@ -885,27 +903,56 @@ class ClashChessEngine:
                 is_mutual = False
             else:
                 # Ground collision MOVING vs MOVING:
-                # If exactly one unit is a King and the enemy piece is actively fleeing away
-                # from the King, ignore the grazing collision so the King does not die chasing it.
                 if (w.piece_type == 'k') != (b.piece_type == 'k'):
-                    king, enemy = (w, b) if w.piece_type == 'k' else (b, w)
-                    if enemy.id not in just_landed_knights:
-                        k0 = prev_pos[king.id]
-                        e0 = prev_pos[enemy.id]
-                        vx, vy = enemy.current_velocity()
-                        dot_enemy_to_king = vx * (k0[0] - e0[0]) + vy * (k0[1] - e0[1])
-                        if dot_enemy_to_king < -1e-6:
+                    monarch_unit, enemy_relic = (w, b) if w.piece_type == 'k' else (b, w)
+                    monarch_start = (monarch_unit.start_r, monarch_unit.start_c)
+                    monarch_target = (monarch_unit.target_r, monarch_unit.target_c)
+                    enemy_threat_squares = self._get_move_ray_squares(enemy_relic)
+
+                    # Only let the enemy kill the moving King if the enemy's ray actually
+                    # attacks/traverses the King's starting square or destination square.
+                    enemy_strikes_monarch_path = (
+                        monarch_start in enemy_threat_squares
+                        or monarch_target in enemy_threat_squares
+                    )
+
+                    if not enemy_strikes_monarch_path:
+                        if (
+                            enemy_relic.id not in just_landed_knights
+                            and monarch_target == (enemy_relic.start_r, enemy_relic.start_c)
+                        ):
+                            k0 = prev_pos[monarch_unit.id]
+                            e0 = prev_pos[enemy_relic.id]
+                            vx, vy = enemy_relic.current_velocity()
+                            dot_enemy_to_king = vx * (k0[0] - e0[0]) + vy * (k0[1] - e0[1])
+                            dist_now = math.hypot(
+                                monarch_unit.x - enemy_relic.x,
+                                monarch_unit.y - enemy_relic.y,
+                            )
+                            dist_prev = math.hypot(k0[0] - e0[0], k0[1] - e0[1])
+                            # Faster enemy pulling straight away escapes cleanly; otherwise
+                            # (cutting across at 45°/90° or caught before clearing its square),
+                            # the attacking King eats the fleeing enemy!
+                            if dot_enemy_to_king < -1e-6 and dist_now > dist_prev + 1e-6:
+                                continue
+                            royal_capture_on_fleeing = True
+                        else:
+                            # Opposite-color diagonal corner brush: neither unit enters the other's squares.
                             continue
 
-                # Apply power hierarchy (K=0 < P=1 < B=N=3 < R=5 < Q=9).
-                rank_w = POWER_RANK[w.piece_type]
-                rank_b = POWER_RANK[b.piece_type]
-                if rank_w == rank_b:
-                    winner_p, loser_p = None, None
-                    is_mutual = True
-                else:
-                    winner_p, loser_p = (w, b) if rank_w > rank_b else (b, w)
+                if royal_capture_on_fleeing:
+                    winner_p, loser_p = monarch_unit, enemy_relic
                     is_mutual = False
+                else:
+                    # Apply power hierarchy (K=0 < P=1 < B=N=3 < R=5 < Q=9).
+                    rank_w = POWER_RANK[w.piece_type]
+                    rank_b = POWER_RANK[b.piece_type]
+                    if rank_w == rank_b:
+                        winner_p, loser_p = None, None
+                        is_mutual = True
+                    else:
+                        winner_p, loser_p = (w, b) if rank_w > rank_b else (b, w)
+                        is_mutual = False
 
             if is_mutual:
                 destroyed_ids.add(w.id)
@@ -937,6 +984,8 @@ class ClashChessEngine:
                 if winner_moving:
                     if not loser_moving:
                         pref_r, pref_c = loser_p.row, loser_p.col
+                    elif royal_capture_on_fleeing:
+                        pref_r, pref_c = winner_p.target_r, winner_p.target_c
                     else:
                         w_p0 = (
                             (winner_p.x, winner_p.y)

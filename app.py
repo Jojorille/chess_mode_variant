@@ -19,6 +19,7 @@ from dame_cachee_bot_gm import (
     get_dame_cachee_gm_bot,
 )
 from clash_bot import get_clash_bot
+from clash_bot_im import get_clash_im_bot
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -56,6 +57,7 @@ def preload_bot_models():
     get_dame_cachee_im_bot()
     get_dame_cachee_gm_bot()
     get_clash_bot()
+    get_clash_im_bot()
 
 PIECES_SCORE = {'p': 1, 'n': 3, 'b': 3, 'r': 5, 'q': 9, 'k': 3}
 VALID_VARIANTS = ('classic', 'chess960', 'clubhouse', 'fog', 'antichess', 'hidden_queen', 'bataille', 'clash_chess')
@@ -960,7 +962,7 @@ def step_clash_bot_in_room(room: GameRoom) -> bool:
     t0 = time.perf_counter()
     # Anti-cheat: consume strictly the sanitized player view (never enemy energy/targets)
     quest_bot_view = room.clash_engine.get_state_for_player(quest_bot_color)
-    quest_bot = get_clash_bot()
+    quest_bot = get_clash_im_bot() if room.bot_level == 'im' else get_clash_bot()
     quest_action = quest_bot.choose_action(quest_bot_view, quest_bot_color)
     think_ms = (time.perf_counter() - t0) * 1000.0
     room.last_bot_think_ms = round(think_ms, 2)
@@ -1752,7 +1754,7 @@ async def broadcast_state(room):
                     'in_lobby': False,
                     'is_bot_game': room.is_bot_game,
                     'is_client_bot_game': False,
-                    'bot_level': 'amateur' if room.is_bot_game else None,
+                    'bot_level': room.bot_level if room.is_bot_game else None,
                     'bot_color': room.bot_color,
                     'last_bot_think_ms': room.last_bot_think_ms,
                     'is_leader': room.is_leader(ws),
@@ -1867,6 +1869,8 @@ async def create_room(variant: str = 'classic', color: str = 'random', clock: in
     effective_lobby = False if is_bot_game else lobby
     resolved_bot_level = bot_level if bot_level in VALID_BOT_LEVELS else 'amateur'
     if variant == 'hidden_queen' and resolved_bot_level not in ('amateur', 'im', 'gm'):
+        resolved_bot_level = 'amateur'
+    if variant == 'clash_chess' and resolved_bot_level not in ('amateur', 'im'):
         resolved_bot_level = 'amateur'
     rooms[room_id] = GameRoom(
         room_id,

@@ -473,7 +473,7 @@ function updateBotOpponentUI(state) {
     const botColor = (state.bot_color === 'white' || state.bot_color === 'black')
         ? state.bot_color
         : (player_color === 'white' ? 'black' : 'white');
-    const level = (state.is_client_bot_game || state.variant === 'hidden_queen')
+    const level = (state.is_client_bot_game || state.variant === 'hidden_queen' || state.variant === 'clash_chess')
         ? (state.bot_level || 'amateur')
         : 'amateur';
     const avatarUrl = getBotAvatarUrl(level, botColor);
@@ -1239,7 +1239,7 @@ function syncCreateButtonLabel() {
     const amateurPreview = document.getElementById('amateur-bot-preview-avatar');
     const botOpt = oppSelect?.querySelector('option[value="bot_1200"]');
 
-    const hasLevelSelector = CLIENT_BOT_VARIANTS.includes(variant) || variant === 'hidden_queen';
+    const hasLevelSelector = CLIENT_BOT_VARIANTS.includes(variant) || variant === 'hidden_queen' || variant === 'clash_chess';
 
     if (botOpt) {
         botOpt.innerText = hasLevelSelector
@@ -1248,8 +1248,14 @@ function syncCreateButtonLabel() {
     }
     if (levelSelect) {
         const isHq = variant === 'hidden_queen';
+        const isClash = variant === 'clash_chess';
         Array.from(levelSelect.options).forEach((opt) => {
-            const allowed = !isHq || opt.value === 'amateur' || opt.value === 'im' || opt.value === 'gm';
+            let allowed = true;
+            if (isHq) {
+                allowed = opt.value === 'amateur' || opt.value === 'im' || opt.value === 'gm';
+            } else if (isClash) {
+                allowed = opt.value === 'amateur' || opt.value === 'im';
+            }
             opt.hidden = !allowed;
             opt.disabled = !allowed;
             if (opt.value === 'gm') {
@@ -1257,6 +1263,8 @@ function syncCreateButtonLabel() {
             }
         });
         if (isHq && !['amateur', 'im', 'gm'].includes(levelSelect.value)) {
+            levelSelect.value = 'amateur';
+        } else if (isClash && !['amateur', 'im'].includes(levelSelect.value)) {
             levelSelect.value = 'amateur';
         }
         updateMenuBotPreview();

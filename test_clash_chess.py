@@ -6,6 +6,7 @@ from fastapi import WebSocketDisconnect
 
 from clash_chess import (
     ACTIVATION_TIMES,
+    BASE_ENERGY_RATE,
     COOLDOWN_TIMES,
     KNIGHT_JUMP_DURATION,
     MATCH_DURATION,
@@ -21,7 +22,7 @@ from app import GameRoom, broadcast_state, run_clash_loop, rooms, websocket_endp
 
 class TestClashChessInitAndEnergy(unittest.TestCase):
     def test_initial_board_and_state(self):
-        """Board starts with only White King at e1 (7,4) and Black King at e8 (0,4), energy 6/20."""
+        """Board starts with only White King at e1 (7,4) and Black King at e8 (0,4), energy 8/20."""
         engine = ClashChessEngine()
         self.assertEqual(engine.status, 'waiting')
         self.assertFalse(engine.started)
@@ -32,6 +33,7 @@ class TestClashChessInitAndEnergy(unittest.TestCase):
         self.assertEqual((wk.piece_type, wk.row, wk.col, wk.state), ('k', 7, 4, 'ACTIVE'))
         self.assertEqual((bk.piece_type, bk.row, bk.col, bk.state), ('k', 0, 4, 'ACTIVE'))
 
+        self.assertEqual(STARTING_ENERGY, 8.0)
         self.assertEqual(engine.energy['white'], STARTING_ENERGY)
         self.assertEqual(engine.energy['black'], STARTING_ENERGY)
         self.assertEqual(engine.get_material_scores(), {'white': 0, 'black': 0})
@@ -42,17 +44,17 @@ class TestClashChessInitAndEnergy(unittest.TestCase):
         self.assertEqual(engine.energy['white'], STARTING_ENERGY)
 
     def test_energy_regeneration_and_accelerations(self):
-        """Verify 0..2:00 (x1), 2:00..4:00 (x2), and 4:00..5:00 (x3) rates and capping at 20."""
+        """Verify 0..2:00 (x1: 1.50s), 2:00..4:00 (x2: 0.75s), and 4:00..5:00 (x3: 0.50s) rates and capping at 20."""
         engine = ClashChessEngine()
         engine.start()
 
-        # Drain energy to 0 to test 0 -> 20 in 40.0s at x1 (+0.5/s, +1 every 2.00s).
+        # Drain energy to 0 to test 0 -> 20 in 30.0s at x1 (+1 every 1.50s).
         engine.energy['white'] = 0.0
-        engine.tick(2.0)
+        engine.tick(1.5)
         self.assertAlmostEqual(engine.energy['white'], 1.0, places=6)
         self.assertEqual(engine.get_energy_multiplier(), 1)
 
-        engine.tick(38.0)  # total elapsed = 40.0s
+        engine.tick(28.5)  # total elapsed = 30.0s
         self.assertAlmostEqual(engine.energy['white'], 20.0, places=6)
 
         # Capped at MAX_ENERGY = 20.
@@ -60,32 +62,32 @@ class TestClashChessInitAndEnergy(unittest.TestCase):
         self.assertEqual(engine.energy['white'], MAX_ENERGY)
 
         # Advance to 119.0s, drain energy, step 2.0s across 120.0s boundary:
-        # 1.0s * 0.5 + 1.0s * 1.0 = 1.5.
+        # 1.0s * (2/3) + 1.0s * (4/3) = 2.0.
         engine.tick(119.0 - engine.elapsed_time)
         self.assertAlmostEqual(engine.elapsed_time, 119.0, places=6)
         self.assertEqual(engine.get_energy_multiplier(), 1)
         engine.energy['white'] = 0.0
         engine.tick(2.0)  # elapsed = 121.0s
-        self.assertAlmostEqual(engine.energy['white'], 1.5, places=6)
+        self.assertAlmostEqual(engine.energy['white'], 2.0, places=6)
         self.assertEqual(engine.get_energy_multiplier(), 2)
 
-        # At x2 (2:00..4:00): +1 energy every 1.00s.
+        # At x2 (2:00..4:00): +1 energy every 0.75s.
         engine.energy['white'] = 0.0
-        engine.tick(1.0)
+        engine.tick(0.75)
         self.assertAlmostEqual(engine.energy['white'], 1.0, places=6)
 
         # Advance to 239.0s, drain energy, step 2.0s across 240.0s boundary:
-        # 1.0s * 1.0 + 1.0s * 1.5 = 2.5.
+        # 1.0s * (4/3) + 1.0s * 2.0 = 10/3.
         engine.tick(239.0 - engine.elapsed_time)
         self.assertEqual(engine.get_energy_multiplier(), 2)
         engine.energy['white'] = 0.0
         engine.tick(2.0)  # elapsed = 241.0s
-        self.assertAlmostEqual(engine.energy['white'], 2.5, places=6)
+        self.assertAlmostEqual(engine.energy['white'], 10.0 / 3.0, places=6)
         self.assertEqual(engine.get_energy_multiplier(), 3)
 
-        # At x3 (4:00..5:00): +1.5/s (+1 every ~0.667s).
+        # At x3 (4:00..5:00): +2.0/s (+1 every 0.50s).
         engine.energy['white'] = 0.0
-        engine.tick(2.0 / 3.0)
+        engine.tick(0.5)
         self.assertAlmostEqual(engine.energy['white'], 1.0, places=6)
 
     def test_energy_and_target_privacy(self):
@@ -198,11 +200,27 @@ class TestClashChessSpawnAndMovement(unittest.TestCase):
         self.assertEqual(bishop.state, 'COOLDOWN')
         self.assertAlmostEqual(bishop.state_duration, COOLDOWN_TIMES['b'], places=6)
 
-        # Verify speed & cost tables match rebalanced specification (-20% speed).
-        self.assertEqual(SPEED_PER_SQUARE, {'q': 0.3906, 'r': 0.3906, 'b': 0.5469, 'k': 0.78125, 'p': 0.78125})
-        self.assertEqual(KNIGHT_JUMP_DURATION, 1.6406)
-        self.assertEqual(MOVE_COSTS, {'p': 1, 'k': 1, 'n': 1, 'b': 1, 'r': 2, 'q': 2})
-        self.assertEqual(COOLDOWN_TIMES, {'p': 0.5, 'k': 1.0, 'n': 1.0, 'b': 1.0, 'r': 1.5, 'q': 1.5})
+        # Queen moves 4 squares at 0.3125s/sq = 1.25s total, costs 1 energy, 1.0s cooldown.
+        engine.energy['white'] = 20.0
+        queen = engine.spawn_piece('white', 'q', 7, 3)
+        engine.tick(ACTIVATION_TIMES['q'])
+        engine.energy['white'] = 10.0
+        self.assertTrue(engine.move_piece('white', queen.id, 3, 3))
+        self.assertAlmostEqual(engine.energy['white'], 9.0, places=6)
+        engine.tick(0.625)  # 50%
+        self.assertAlmostEqual(queen.y, 5.0, places=5)
+        engine.tick(0.625)
+        self.assertEqual((queen.row, queen.col), (3, 3))
+        self.assertEqual(queen.state, 'COOLDOWN')
+        self.assertAlmostEqual(queen.state_duration, 1.0, places=6)
+        engine.tick(1.0)
+        self.assertEqual(queen.state, 'ACTIVE')
+
+        # Verify speed, cost & cooldown tables match balance patch v1 specification.
+        self.assertEqual(SPEED_PER_SQUARE, {'q': 0.3125, 'r': 0.3906, 'b': 0.5469, 'k': 0.78125, 'p': 0.78125})
+        self.assertEqual(KNIGHT_JUMP_DURATION, 1.262)
+        self.assertEqual(MOVE_COSTS, {'p': 1, 'k': 1, 'n': 1, 'b': 1, 'r': 2, 'q': 1})
+        self.assertEqual(COOLDOWN_TIMES, {'p': 0.5, 'k': 1.0, 'n': 1.0, 'b': 1.0, 'r': 1.5, 'q': 1.0})
 
     def test_allied_blocking_simultaneous_moves_and_pawn_rules(self):
         """Allies block rays & pawn 2-step (Knights still jump); simultaneous moves, dodge completion, free promotion."""
@@ -267,7 +285,7 @@ class TestClashChessSpawnAndMovement(unittest.TestCase):
         self.assertTrue(engine.move_piece('white', wp.id, 0, 1))
         engine.tick(0.78125)
         self.assertEqual(wp.state, 'PROMOTING')
-        self.assertAlmostEqual(engine.energy['white'], 0.390625, places=6)  # 0.78125s * 0.5 = 0.390625 regenerated
+        self.assertAlmostEqual(engine.energy['white'], 0.78125 * BASE_ENERGY_RATE, places=6)
 
         # Promote at 0 energy cost and immediately ACTIVE.
         engine.energy['white'] = 0.0
@@ -538,8 +556,8 @@ class TestClashChessCollisions(unittest.TestCase):
         self.assertTrue(engine.move_piece('white', wn.id, 3, 2))
         self.assertTrue(engine.move_piece('black', bq_moving.id, 4, 6))
 
-        # Step through flight before 1.6406s: Knight is completely invincible and neither piece stops!
-        for _ in range(42):  # 1.40s
+        # Step through flight before 1.262s: Knight is completely invincible and neither piece stops!
+        for _ in range(33):  # 1.10s
             engine.tick(1.0 / 30.0)
         alive_mid = {p.id for p in engine.pieces}
         self.assertIn(wn.id, alive_mid)
@@ -547,8 +565,8 @@ class TestClashChessCollisions(unittest.TestCase):
         self.assertTrue(wn.is_airborne)
         self.assertEqual(wn.state, 'MOVING')
 
-        # Finish flight: Knight lands cleanly on (3, 2) and Queen finishes at (4, 6) (6 * 0.3906 = 2.3436s).
-        for _ in range(36):  # +1.20s -> 2.60s total
+        # Finish flight: Knight lands cleanly on (3, 2) at 1.262s and Queen finishes at (4, 6) (6 * 0.3125 = 1.875s).
+        for _ in range(36):  # +1.20s -> 2.30s total
             engine.tick(1.0 / 30.0)
         self.assertFalse(wn.is_airborne)
         self.assertEqual((wn.row, wn.col), (3, 2))
@@ -579,9 +597,9 @@ class TestClashChessCollisions(unittest.TestCase):
         bq = e3.spawn_piece('black', 'q', 3, 6)
         e3.tick(2.5)
         self.assertTrue(e3.move_piece('white', k_unit.id, 3, 2))
-        # Queen moves (3,6) -> (3,0): reaches col 2 (4 squares) at t = 4 * 0.3906 = 1.5624s, still within 0.45 at 1.6406s!
+        # Queen moves (3,6) -> (3,0): reaches col 2 (4 squares) at t = 4 * 0.3125 = 1.25s, still within 0.45 at 1.262s!
         self.assertTrue(e3.move_piece('black', bq.id, 3, 0))
-        for _ in range(54):  # 1.80s
+        for _ in range(45):  # 1.50s
             e3.tick(1.0 / 30.0)
         ids3 = {p.id for p in e3.pieces}
         self.assertNotIn(k_unit.id, ids3)
@@ -619,10 +637,10 @@ class TestClashChessWinAndTimeout(unittest.TestCase):
         # Put Queens on c-file/a-file so they don't collide with each other!
         wq.row, wq.col, wq.x, wq.y = 4, 4, 4.0, 4.0
         bq.row, bq.col, bq.x, bq.y = 3, 0, 0.0, 3.0
-        # White Queen (4,4)->(0,4) [4 squares = 1.5624s], Black Queen (3,0)->(7,4) [4 squares diagonal = 1.5624s].
+        # White Queen (4,4)->(0,4) [4 squares = 1.25s], Black Queen (3,0)->(7,4) [4 squares diagonal = 1.25s].
         self.assertTrue(e2.move_piece('white', wq.id, 0, 4))
         self.assertTrue(e2.move_piece('black', bq.id, 7, 4))
-        e2.tick(1.5625)
+        e2.tick(1.25)
         self.assertEqual(e2.status, 'game_over')
         self.assertEqual(e2.winner, 'draw')
         self.assertEqual(e2.win_reason, 'double_king_capture')
@@ -793,8 +811,8 @@ class TestClashChessQueueAndKingCollisions(unittest.TestCase):
         self.assertEqual(bk.state, 'MOVING')
         self.assertEqual((wk.target_r, wk.target_c), (6, 4))
         self.assertEqual((bk.target_r, bk.target_c), (1, 4))
-        self.assertAlmostEqual(engine.energy['white'], 10.0 - MOVE_COSTS['k'] + 0.5 * dt, places=5)
-        self.assertAlmostEqual(engine.energy['black'], 10.0 - MOVE_COSTS['k'] + 0.5 * dt, places=5)
+        self.assertAlmostEqual(engine.energy['white'], 10.0 - MOVE_COSTS['k'] + BASE_ENERGY_RATE * dt, places=5)
+        self.assertAlmostEqual(engine.energy['black'], 10.0 - MOVE_COSTS['k'] + BASE_ENERGY_RATE * dt, places=5)
 
         # Invalid white command on the same tick must reject explicitly without blocking black's valid command.
         engine.enqueue_action('white', 'clash_move', {'piece_id': wk.id, 'to': [5, 4]})
@@ -899,6 +917,84 @@ class TestClashChessQueueAndKingCollisions(unittest.TestCase):
         self.assertEqual(engine.status, 'game_over')
         self.assertEqual(engine.winner, 'black')
         self.assertEqual(engine.win_reason, 'king_captured')
+
+    def test_king_eats_bishop_fleeing_diagonally_across_king_video_case(self):
+        """Exact video bug: White King (6,3)->(6,4) attacks Black Bishop on (6,4) fleeing (6,4)->(5,3); Bishop is eaten!"""
+        engine = ClashChessEngine()
+        engine.start()
+        engine.energy['white'] = 20.0
+        engine.energy['black'] = 20.0
+
+        wk = next(p for p in engine.pieces if p.color == 'white' and p.piece_type == 'k')
+        wk.row, wk.col, wk.x, wk.y = 6, 3, 3.0, 6.0
+        bb = engine.spawn_piece('black', 'b', 2, 0)
+        self.assertIsNotNone(bb)
+        bb.row, bb.col, bb.x, bb.y = 6, 4, 4.0, 6.0
+        bb.state = 'ACTIVE'
+        bb.state_timer = 0.0
+
+        # White King attacks the Bishop on e2 (6, 4).
+        self.assertTrue(engine.move_piece('white', wk.id, 6, 4))
+        engine.tick(0.20)
+
+        # Black Bishop tries to flee diagonally up-left to d3 (5, 3), cutting 45° across the King's hitbox.
+        self.assertTrue(engine.move_piece('black', bb.id, 5, 3))
+        for _ in range(30):
+            engine.tick(1.0 / 30.0)
+
+        alive_ids = {p.id for p in engine.pieces}
+        self.assertEqual(engine.status, 'playing')
+        self.assertIsNone(engine.winner)
+        self.assertIn(wk.id, alive_ids, 'White King must survive when eating a fleeing Bishop')
+        self.assertNotIn(bb.id, alive_ids, 'Black Bishop cutting across attacking King must be captured')
+        self.assertEqual((wk.row, wk.col), (6, 4))
+
+        # Opposite-color diagonal X-crossing (King on light squares (6,3)->(5,4) vs Bishop on dark squares (6,4)->(5,3))
+        # must NEVER kill the King either.
+        e_cross = ClashChessEngine()
+        e_cross.start()
+        e_cross.energy['white'] = 20.0
+        e_cross.energy['black'] = 20.0
+        wk2 = next(p for p in e_cross.pieces if p.color == 'white' and p.piece_type == 'k')
+        wk2.row, wk2.col, wk2.x, wk2.y = 6, 3, 3.0, 6.0
+        bb2 = e_cross.spawn_piece('black', 'b', 2, 0)
+        bb2.row, bb2.col, bb2.x, bb2.y = 6, 4, 4.0, 6.0
+        bb2.state = 'ACTIVE'
+        bb2.state_timer = 0.0
+
+        self.assertTrue(e_cross.move_piece('white', wk2.id, 5, 4))
+        self.assertTrue(e_cross.move_piece('black', bb2.id, 5, 3))
+        for _ in range(30):
+            e_cross.tick(1.0 / 30.0)
+        self.assertEqual(e_cross.status, 'playing')
+        self.assertIn(wk2.id, {p.id for p in e_cross.pieces})
+        self.assertIn(bb2.id, {p.id for p in e_cross.pieces})
+        self.assertEqual((wk2.row, wk2.col), (5, 4))
+        self.assertEqual((bb2.row, bb2.col), (5, 3))
+
+        # Head-on counter-attack (Rook on (6,4) shooting straight left (6,4)->(6,0) through King's start square (6,3))
+        # MUST still kill the King.
+        e_counter = ClashChessEngine()
+        e_counter.start()
+        e_counter.energy['white'] = 20.0
+        e_counter.energy['black'] = 20.0
+        wk3 = next(p for p in e_counter.pieces if p.color == 'white' and p.piece_type == 'k')
+        wk3.row, wk3.col, wk3.x, wk3.y = 6, 3, 3.0, 6.0
+        br3 = e_counter.spawn_piece('black', 'r', 2, 0)
+        br3.row, br3.col, br3.x, br3.y = 6, 4, 4.0, 6.0
+        br3.state = 'ACTIVE'
+        br3.state_timer = 0.0
+
+        self.assertTrue(e_counter.move_piece('white', wk3.id, 6, 4))
+        e_counter.tick(0.15)
+        self.assertTrue(e_counter.move_piece('black', br3.id, 6, 0))
+        for _ in range(30):
+            e_counter.tick(1.0 / 30.0)
+            if e_counter.status == 'game_over':
+                break
+        self.assertEqual(e_counter.status, 'game_over')
+        self.assertEqual(e_counter.winner, 'black')
+        self.assertEqual(e_counter.win_reason, 'king_captured')
 
 
 if __name__ == '__main__':
